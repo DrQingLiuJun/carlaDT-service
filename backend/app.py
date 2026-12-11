@@ -359,8 +359,6 @@ def create_app(output=None):
     @app.get('/api/run-records/{name}/figure')
     async def run_record_figure(name:str,car:str='Rcar1',group:str='error',format:str='svg',start:float|None=None,end:float|None=None,width:int|None=None,height:int|None=None,download:bool=False,encoded:bool=False,speed_source:str='virtual'):
         import math
-        if speed_source not in ('virtual','physical'):
-            raise HTTPException(422,'速度数据来源必须为 virtual 或 physical')
         if any(value is not None and (not math.isfinite(value) or value<0.) for value in (start,end)) or (start is not None and end is not None and end<=start):
             raise HTTPException(422,'时间范围无效')
         try:

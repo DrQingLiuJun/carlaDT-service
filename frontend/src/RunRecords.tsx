@@ -12,9 +12,7 @@ const dateLabel = (value: string) => new Date(value).toLocaleString('zh-CN', {ho
 function FigureCard({base, record, group, car, range, revision}: {base: string; record: RecordInfo; group: PlotGroup; car: string; range: {start?: number; end?: number}; revision: number}) {
     const [failed, setFailed] = useState(false), [loading, setLoading] = useState(true), [retry, setRetry] = useState(0);
     const [exporting,setExporting]=useState(''),[exportError,setExportError]=useState('');
-    const [speedSource,setSpeedSource]=useState(record.config.mode==='virtual'?'virtual':'physical');
-    const query = new URLSearchParams({car: group.id === 'pose' ? 'all' : car, group: group.id, format: 'svg', revision: `math-speed-v2-${revision}-${retry}-${record.status === 'recording' ? Math.floor(record.samples / 30) : record.status}`});
-    if(group.id==='speed')query.set('speed_source',speedSource);
+    const query = new URLSearchParams({car: group.id === 'pose' ? 'all' : car, group: group.id, format: 'svg', revision: `math-speed-v3-${revision}-${retry}-${record.status === 'recording' ? Math.floor(record.samples / 30) : record.status}`});
     if (range.start != null) query.set('start', String(range.start));
     if (range.end != null) query.set('end', String(range.end));
     const imageUrl = base + '/figure?' + query.toString();
@@ -34,7 +32,6 @@ function FigureCard({base, record, group, car, range, revision}: {base: string; 
     return <article className="record-figure-card" data-figure-group={group.id} aria-label={title}>
         <header><h3>{title}</h3><div aria-label={title + ' 导出'}>{['svg', 'pdf', 'png'].map(format => <a key={format} href={base + '/figure?' + new URLSearchParams({...Object.fromEntries(query), format, download: 'true'})} download={`${record.id}-${group.id === 'pose' ? 'all' : car}-${group.id}.${format}`} onClick={event=>exportFigure(event,format)} aria-disabled={!!exporting} aria-label={title + ' ' + format.toUpperCase()}>{exporting===format?'…':format.toUpperCase()}</a>)}</div></header>
         {exportError&&<div role="alert" className="record-export-error">{exportError}</div>}
-        {group.id==='speed'&&<div className="record-speed-source" role="tablist" aria-label="速度数据来源">{[{id:'virtual',label:'虚拟车'},{id:'physical',label:'物理车'}].map(source=><button key={source.id} role="tab" aria-selected={speedSource===source.id} onClick={()=>setSpeedSource(source.id)}>{source.label}</button>)}<span>上：线速度 · 下：角速度</span></div>}
         <div className="record-paper-figure"><img key={imageUrl} src={imageUrl} alt={group.id === 'pose' ? 'XY trajectories of Rcar1, Rcar2 and Rcar3 with Reference, Virtual and Physical series' : `${car} ${group.title}; shared time axis; Arial 8-10 pt`} loading="lazy" onLoad={() => setLoading(false)} onError={() => {setFailed(true); setLoading(false);}} className={failed ? 'plot-hidden' : ''}/>{loading && <span className="record-card-loading" role="status">正在绘制…</span>}{failed && <div className="record-card-failure"><span>图形载入失败</span><button onClick={() => setRetry(value => value + 1)}>重试</button></div>}</div>
     </article>;
 }

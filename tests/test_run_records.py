@@ -124,16 +124,15 @@ def test_trajectory_figure_contains_all_three_cars_and_three_data_categories():
     assert 'stroke-width: 1.1' in svg and 'stroke-width: 1.2' in svg
 
 
-@pytest.mark.parametrize('source', ['virtual', 'physical'])
-def test_speed_panels_plot_target_and_actual_from_selected_vehicle_only(source, monkeypatch):
+def test_speed_panels_plot_reference_virtual_and_physical_together(monkeypatch):
     from matplotlib.figure import Figure
-    rows = [dict(time_s=i * .1, virtual_desired_speed_m_s=.2, reference_yaw_rate_rad_s=.03, virtual_speed_m_s=.18, virtual_yaw_rate_rad_s=.025, physical_desired_speed_m_s=.17, physical_target_yaw_rate_rad_s=-.04, physical_speed_m_s=.15, physical_yaw_rate_rad_s=-.035, physical_angular_command_rad_s=99., physical_cmd_angular_z=88.) for i in range(10)]
+    rows = [dict(time_s=i * .1, reference_speed_m_s=.19, virtual_desired_speed_m_s=.2, reference_yaw_rate_rad_s=.03, virtual_speed_m_s=.18, virtual_yaw_rate_rad_s=.025, physical_desired_speed_m_s=.17, physical_target_yaw_rate_rad_s=-.04, physical_speed_m_s=.15, physical_yaw_rate_rad_s=-.035, physical_angular_command_rad_s=99., physical_cmd_angular_z=88.) for i in range(10)]
     original = Figure.savefig
     def verify(figure, *args, **kwargs):
         assert len(figure.axes) == 2
-        expected = ((.2, .18), (.03, .025)) if source == 'virtual' else ((.17, .15), (-.04, -.035))
+        expected = ((.19, .18, .15), (.03, .025, -.035))
         for axis, values in zip(figure.axes, expected):
-            assert len(axis.lines) == 2
+            assert len(axis.lines) == 3
             for line, value in zip(axis.lines, values):
                 assert list(line.get_ydata()) == pytest.approx([value] * len(rows))
             assert axis.yaxis.label.get_math_fontfamily() == 'cm'
@@ -145,16 +144,16 @@ def test_speed_panels_plot_target_and_actual_from_selected_vehicle_only(source, 
             assert bounds.x0 >= 0 and bounds.y0 >= 0 and bounds.x1 <= figure.bbox.x1 and bounds.y1 <= figure.bbox.y1
         return original(figure, *args, **kwargs)
     monkeypatch.setattr(Figure, 'savefig', verify)
-    svg = figure_bytes(rows, 'Rcar2', 'speed', speed_source=source).decode()
-    assert all(label in svg for label in ('Desired linear speed', 'Actual linear speed', 'Desired angular speed', 'Actual angular speed'))
+    svg = figure_bytes(rows, 'Rcar2', 'speed').decode()
+    assert all(label in svg for label in ('Reference', 'Virtual', 'Physical'))
 
 
 def test_missing_physical_speed_does_not_substitute_virtual_data():
     from backend.record_figures import speed_values
     rows = [dict(time_s=0., virtual_speed_m_s=.5, reference_yaw_rate_rad_s=.2, physical_cmd_angular_z=.8)]
     assert math.isnan(speed_values(rows, 'physical', 'speed_m_s')[1][0])
-    assert math.isnan(speed_values(rows, 'physical', 'yaw_rate_rad_s', desired=True)[1][0])
-    assert speed_values([dict(time_s=0., physical_target_speed_m_s=0.)], 'physical', 'speed_m_s', desired=True)[1] == [0.]
+    assert math.isnan(speed_values(rows, 'physical', 'yaw_rate_rad_s')[1][0])
+    assert speed_values([dict(time_s=0., reference_speed_m_s=0.)], 'reference', 'speed_m_s')[1] == [0.]
 
 
 def test_all_car_csv_view_keeps_vehicle_identity_for_trajectory_overlays(tmp_path):
@@ -200,8 +199,8 @@ def test_start_stop_command_creates_exactly_one_record_and_failed_start_is_marke
     assert client.get('/api/run-records/' + name + '/csv').status_code == 200
     assert client.get('/api/run-records/' + name + '/data').json()['rows']
     assert client.get('/api/run-records/' + name + '/figure?group=error&format=svg').status_code == 200
-    assert client.get('/api/run-records/' + name + '/figure?group=speed&speed_source=physical').status_code == 200
-    assert client.get('/api/run-records/' + name + '/figure?group=speed&speed_source=invalid').status_code == 422
+    assert client.get('/api/run-records/' + name + '/figure?group=speed').status_code == 200
+    assert client.get('/api/run-records/' + name + '/figure?group=speed&speed_source=legacy').status_code == 200
     import base64
     exported=client.get('/api/run-records/'+name+'/figure?group=error&format=pdf&download=true&encoded=true')
     assert exported.status_code==200 and base64.b64decode(exported.json()['data']).startswith(b'%PDF-')
