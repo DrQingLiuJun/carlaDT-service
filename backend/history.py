@@ -10,6 +10,12 @@ class History:
     def __init__(self, run='p4_c2_final'):
         if run not in {x[0] for x in RUNS}: raise ValueError('未知的实验记录')
         self.run=run; self.folder=ALGORITHM_ROOT/'data/carla_overtake'/run
+        if not (self.folder/'telemetry.csv').is_file():
+            self.rows = []
+            self.times = []
+            self.duration = 0.0
+            self.summary = {}
+            return
         with (self.folder/'telemetry.csv').open() as f:
             self.rows=[]
             for r in csv.DictReader(f):

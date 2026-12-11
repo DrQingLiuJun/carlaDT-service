@@ -2,6 +2,14 @@
 import math
 
 
+def synchronized_launch_limit(elapsed, speed_kmh, target_kmh, first_motion, throttle_limit):
+    """Keep the low-speed throttle limit through breakaway, then release it smoothly."""
+    if first_motion is None and target_kmh > 0 and speed_kmh >= min(1.0, target_kmh * .5):
+        first_motion = elapsed
+    progress = 0. if first_motion is None else max(0., min(1., (elapsed - first_motion - .5) / .5))
+    return throttle_limit + (1. - throttle_limit) * progress, first_motion
+
+
 def corner_speed_kmh(curvature,wheelbase,max_steer,steering_curve):
     peak=abs(curvature)
     limit=3.6*math.sqrt(1.5/max(peak,1e-6))

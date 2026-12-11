@@ -3,9 +3,17 @@ node_modules/
 frontend/dist/
 runtime/*
 !runtime/.gitkeep
+.env
+.env.*
+!.env.example
 __pycache__/
 .pytest_cache/
 *.pyc
+*bak*
+*.backup
+*.old
+*.orig
+*.tmp
 test-results/
 playwright-report/
 *.log

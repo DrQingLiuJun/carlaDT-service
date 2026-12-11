@@ -1,0 +1,6 @@
+Source: https://github.com/AtsushiSakai/PythonRobotics
+File: PathPlanning/ReedsSheppPath/reeds_shepp_path_planning.py
+Retrieved: 2026-12-10
+Original SHA256: 7b2bc055cd9de93a95d9ed4a000bad049ccc889324600d3736ed4da18f7ea947
+License: MIT, PythonRobotics-LICENSE.txt
+Local changes: headless analytic formulas only; removed plotting and repository imports.

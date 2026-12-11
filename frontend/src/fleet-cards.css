@@ -1,0 +1,211 @@
+@font-face {
+    font-family: "Console Arial";
+    src: local("Arial"), url("/fonts/Arial.ttf") format("truetype");
+    font-weight: 400;
+    font-display: swap;
+}
+@font-face {
+    font-family: "Console Arial";
+    src: local("Arial Bold"), url("/fonts/Arial-Bold.ttf") format("truetype");
+    font-weight: 600 900;
+    font-display: swap;
+}
+
+.overview-body.fleet-dashboard {
+    grid-template-columns: minmax(0, 1fr) clamp(396px, 25vw, 456px);
+}
+.fleet-dashboard-side {
+    display: grid;
+    grid-template-rows: minmax(min-content, 1fr) auto;
+    align-content: start;
+    gap: 10px;
+    min-width: 0;
+    min-height: 0;
+}
+.fleet-status-panel,
+.fleet-host-panel {
+    --fleet-muted: #bac9db;
+    --fleet-value: #f0f5ff;
+    --fleet-track: #2c3b51;
+    font: 12pt/1.2 "Console Arial", Arial, "Microsoft YaHei", "微软雅黑", "Source Han Sans SC", sans-serif;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.fleet-dashboard-side .panel-head {
+    height: 36px;
+    padding: 0 11px;
+}
+.fleet-dashboard-side .panel-head h2,
+.fleet-dashboard-side .pill,
+.fleet-dashboard-side .text-button {
+    font-size: 12pt;
+    line-height: 20px;
+}
+.fleet-host-panel .text-button {
+    color: var(--fleet-muted);
+}
+.fleet-cards {
+    display: grid;
+    grid-template-rows: repeat(3, minmax(min-content, 1fr));
+    gap: 7px;
+    padding: 8px;
+    flex: 1;
+}
+.fleet-card {
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    padding: 8px 10px;
+    border: 1px solid #354863;
+    border-radius: 9px;
+    background: linear-gradient(115deg, #20395570, transparent 70%), #182434;
+}
+.fleet-card.is-offline {
+    border-color: #374354;
+    background: #17212e;
+}
+.fleet-card-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: 7px;
+}
+.fleet-card-header h3 {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0;
+    font: inherit;
+    font-weight: 700;
+    color: var(--fleet-value);
+}
+.fleet-card-header svg {
+    color: #90beff;
+    flex: none;
+}
+.fleet-ip,
+.fleet-battery {
+    color: var(--fleet-muted);
+}
+.fleet-battery strong,
+.fleet-percent,
+.fleet-pose-grid dd {
+    color: var(--fleet-value);
+    font-weight: 600;
+}
+.fleet-battery.is-low strong {
+    color: #ffbe80;
+}
+.fleet-connection {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    padding: 1px 5px;
+    border-radius: 5px;
+    background: #263344;
+    color: #c5d0de;
+}
+.fleet-connection::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+}
+.fleet-connection.online {
+    color: #91e2b7;
+    background: #1b413a;
+}
+.fleet-pose-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 9px;
+    margin: 0;
+}
+.fleet-pose-grid dt {
+    color: var(--fleet-muted);
+}
+.fleet-pose-grid dd {
+    margin: 2px 0 0;
+}
+.fleet-resource-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 9px;
+    padding-top: 4px;
+    border-top: 1px solid #34455b;
+}
+.fleet-gauge {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-areas: "label number" "bar bar";
+    align-items: center;
+    column-gap: 4px;
+    row-gap: 3px;
+    min-width: 0;
+}
+.fleet-gauge-label {
+    grid-area: label;
+    color: var(--fleet-muted);
+}
+.fleet-percent {
+    grid-area: number;
+    text-align: right;
+}
+.fleet-progress {
+    grid-area: bar;
+    display: block;
+    height: 5px;
+    overflow: hidden;
+    border-radius: 20px;
+    background: var(--fleet-track);
+    --fleet-fill: #79b3ff;
+}
+.fleet-progress i {
+    display: block;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    background: linear-gradient(90deg, var(--fleet-fill), color-mix(in srgb, var(--fleet-fill), white 20%));
+    transform-origin: left center;
+    transition: transform .25s ease-out;
+}
+.fleet-progress.tone-violet { --fleet-fill: #b3a0fa; }
+.fleet-progress.tone-teal { --fleet-fill: #68d4ca; }
+.fleet-progress.tone-indigo { --fleet-fill: #929fff; }
+.fleet-progress.tone-amber { --fleet-fill: #efb678; }
+.fleet-progress.unavailable {
+    background: repeating-linear-gradient(110deg, #37465c 0 4px, #29374b 4px 8px);
+}
+.fleet-server-gauges {
+    display: grid;
+    gap: 5px;
+    padding: 7px 12px 10px;
+}
+.fleet-server-gauges .fleet-gauge {
+    grid-template-columns: 40px minmax(0, 1fr) 47px;
+    grid-template-areas: "label bar number";
+    gap: 8px;
+}
+.fleet-server-gauges .fleet-progress {
+    height: 7px;
+}
+@media (max-height: 780px) {
+    .fleet-dashboard-side { gap: 7px; }
+    .fleet-cards { gap: 5px; padding: 6px; }
+    .fleet-card { gap: 4px; padding-block: 5px; }
+    .fleet-server-gauges { gap: 3px; padding-block: 5px 7px; }
+}
+@media (max-width: 800px) {
+    .overview-body.fleet-dashboard {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(240px, 45vh) auto;
+        overflow: auto;
+    }
+    .fleet-dashboard-side { min-width: 360px; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .fleet-progress i { transition: none; }
+}

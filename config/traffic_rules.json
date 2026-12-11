@@ -1,0 +1,25 @@
+{
+  "map_name": "HAUT_Map",
+  "bidirectional_regions": [[[-62.45, -5.5], [-39.5, -5.5], [-39.5, 8.0], [-62.45, 8.0]]],
+  "lane_heading_tolerance_deg": 100.0,
+  "endpoint_maneuver_radius": 1.2,
+  "endpoint_connector_radius": 14.0,
+  "centerline_weight": 1.5,
+  "lane_change_penalty": 12.0,
+  "start_transition_length": 12.0,
+  "conflict": {
+    "acceleration": 0.4,
+    "startup_delay": 2.2,
+    "deceleration": 0.9,
+    "speed_factor": 1.35,
+    "maximum_speed_kmh": 12.0,
+    "max_virtual_throttle": 0.22,
+    "time_gap": 1.2,
+    "arrival_uncertainty": 0.35,
+    "stop_buffer": 0.8,
+    "confirmation_time": 0.25,
+    "clearance": 0.8,
+    "following_heading_deg": 25.0,
+    "merge_release_buffer": 0.3
+  }
+}

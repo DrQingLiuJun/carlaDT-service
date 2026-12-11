@@ -14,7 +14,11 @@ class CarlaBridge:
         try:
             import imageio_ffmpeg
             env['CARLADT_FFMPEG']=imageio_ffmpeg.get_ffmpeg_exe()
-        except ImportError:pass
+        except Exception:
+            # 没有打包的 ffmpeg 时退回系统 ffmpeg；都没有就让录制功能自然降级
+            import shutil
+            system=shutil.which('ffmpeg')
+            if system:env['CARLADT_FFMPEG']=system
         self.process=subprocess.Popen([CARLA_PYTHON,str(ROOT/'backend/carla_worker.py')],cwd=ROOT,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1,env=env)
         threading.Thread(target=self._read,args=(self.process,),daemon=True).start();threading.Thread(target=self._errors,args=(self.process,),daemon=True).start()
     def _read(self,process):
@@ -37,7 +41,10 @@ class CarlaBridge:
     def _errors(self,process):
         for line in process.stderr:
             if line.strip():self.events.append(dict(type='event',level='info',message=line.strip()[:500],timestamp=time.time()))
-    def call(self,action,timeout=15,**payload):
+    def call(self,action,timeout=None,**payload):
+        if timeout is None:
+            # 启动/归位/重建要做整条轨迹规划，15 秒不够用
+            timeout = 120 if action in ('start','reset','rebuild') else 200 if action == 'connect' else 15
         self.start();key=uuid.uuid4().hex;q=queue.Queue();self.pending[key]=q
         try:
             with self.lock:self.process.stdin.write(json.dumps(dict(action=action,request_id=key,**payload))+'\n');self.process.stdin.flush()
@@ -45,7 +52,10 @@ class CarlaBridge:
             if not msg.get('ok'):raise ValueError(msg.get('error','CARLA 操作失败'))
             if action=='connect':self.disconnected=False
             return msg.get('data',{})
-        except queue.Empty:raise ValueError('CARLA 响应超时，请检查服务和客户端版本')
+        except queue.Empty:raise ValueError(
+            'CARLA 响应超时（%s 超过 %s 秒仍未返回）。'
+            '通常是场景规划耗时过长，请精简车辆数量或缩短起终点距离。'
+            % (action, timeout))
         finally:self.pending.pop(key,None)
     def close(self):
         if self.process and self.process.poll() is None:

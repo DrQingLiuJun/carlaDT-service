@@ -61,14 +61,14 @@ def catalog():
                             boolean=isinstance(action,ast.Constant) and action.value in ['store_true','store_false']))
             except (ValueError,SyntaxError):pass
         out.append(dict(id=filename,category=category,title=title,description=description,kind=kind,exists=path.is_file(),
-            args=args,dependencies=sorted(set(deps)),version='0.9.16',presentation='网页原生' if kind=='builtin' else '本机原生窗口 / 文件 / 日志'))
+            args=args,dependencies=sorted(set(deps)),version='0.9.13',presentation='网页原生' if kind=='builtin' else '本机原生窗口 / 文件 / 日志'))
     return out
 
 
 def build_command(filename,args,server_version):
     item=next((x for x in catalog() if x['id']==filename),None)
     if not item or not item['exists']:raise ValueError('示例不存在或不在允许列表中')
-    if not server_version.startswith('0.9.16'):raise ValueError('此示例为 0.9.16，当前 CARLA 版本不匹配；可使用网页原生适配功能')
+    if not server_version.startswith('0.9.13'):raise ValueError('此示例为 0.9.13，当前 CARLA 版本不匹配；可使用网页原生适配功能')
     allowed={flag:a for a in item['args'] for flag in a['flags']};cmd=[os.environ.get('CARLADT_EXAMPLES_PYTHON',CARLA_PYTHON),str(EXAMPLES_ROOT/filename)]
     for key,value in args.items():
         if key not in allowed:raise ValueError('未声明的示例参数：'+key)

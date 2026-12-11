@@ -3,7 +3,7 @@ import math, xml.etree.ElementTree as ET
 from pathlib import Path
 from functools import lru_cache
 
-MAP_ROOT=Path('/home/liumeng/deepseek_workspace/carla-build/carla-runtime/CarlaUE4/Content')
+MAP_ROOT=Path('/home/d223/carla/Unreal/CarlaUE4/Content')
 
 
 def geometry_points(x,y,heading,length,kind='line',curvature=0.,step=2.,**kw):
@@ -32,7 +32,13 @@ def geometry_points(x,y,heading,length,kind='line',curvature=0.,step=2.,**kw):
 def local_map(name='ZUT_Map_Ramp'):
     if not name.replace('_','').isalnum(): raise ValueError('无效地图名称')
     candidates=list(MAP_ROOT.glob('**/OpenDrive/'+name+'.xodr')) if MAP_ROOT.exists() else []
-    if not candidates: raise ValueError('本机没有此地图的 OpenDRIVE 文件')
+    if not candidates:
+        from .config import RUNTIME
+        import json
+        caches = list((RUNTIME/'maps').glob(name+'-*-lanes-v2.json'))
+        if len(caches) == 1:
+            return json.loads(caches[0].read_text())
+        raise ValueError('本机没有此地图的 OpenDRIVE 文件')
     import subprocess,json,hashlib
     from .config import CARLA_PYTHON,ROOT,RUNTIME
     file=candidates[0];digest=hashlib.sha256(file.read_bytes()).hexdigest()[:16]

@@ -1,5 +1,19 @@
 import math
-from backend.navigation_limits import corner_speed_kmh,following_limit
+from backend.navigation_limits import corner_speed_kmh,following_limit,synchronized_launch_limit
+
+
+def test_sync_launch_holds_throttle_during_delayed_breakaway_and_releases_after_motion():
+    cap = .22
+    assert synchronized_launch_limit(10., 0., 5.58, None, cap) == (cap, None)
+    limited, moving_at = synchronized_launch_limit(12.2, 1.4, 5.58, None, cap)
+    assert (limited, moving_at) == (cap, 12.2)
+    assert synchronized_launch_limit(12.6, 5., 5.58, moving_at, cap)[0] == cap
+    assert math.isclose(synchronized_launch_limit(12.95, 5., 5.58, moving_at, cap)[0], .61)
+    assert synchronized_launch_limit(13.3, 5., 5.58, moving_at, cap)[0] == 1.
+
+
+def test_slow_target_can_release_launch_limit():
+    assert synchronized_launch_limit(10., .3, .5, None, .22) == (.22, 10.)
 
 
 def test_planned_steering_reserve_preserves_nonzero_corner_speed():

@@ -3,11 +3,15 @@ import os
 from pathlib import Path
 from typing import Literal
 from pydantic import BaseModel, Field, ConfigDict, field_validator
+from .speed_limits import MAX_MAP_SPEED_KMH
 
 ROOT = Path(__file__).resolve().parents[1]
-ALGORITHM_ROOT = Path(os.environ.get('CARLADT_ALGORITHM_ROOT', '/home/liumeng/deepseek_workspace/carla-projects/dt_dynamic_nav'))
-EXAMPLES_ROOT = Path(os.environ.get('CARLADT_EXAMPLES_ROOT', '/home/liumeng/deepseek_workspace/carla-0.9.16/PythonAPI/examples'))
-CARLA_PYTHON = os.environ.get('CARLADT_CARLA_PYTHON', '/home/liumeng/miniconda3/envs/carla/bin/python')
+ALGORITHM_ROOT = Path(os.environ.get('CARLADT_ALGORITHM_ROOT', '/home/d223/carla'))
+EXAMPLES_ROOT = Path(os.environ.get('CARLADT_EXAMPLES_ROOT', '/home/d223/carla/PythonAPI/examples'))
+_NATIVE_PY = '/home/d223/carlaDT-service/.native/bin/python'
+CARLA_PYTHON = os.environ.get(
+    'CARLADT_CARLA_PYTHON',
+    _NATIVE_PY if os.path.exists(_NATIVE_PY) else '/usr/bin/python3')
 RUNTIME = ROOT/'runtime'
 
 
@@ -15,18 +19,19 @@ class ConsoleConfig(BaseModel):
     model_config = ConfigDict(extra='forbid', validate_assignment=True)
     mode: Literal['virtual', 'physical', 'synchronized'] = 'virtual'
     algorithm: Literal['navigation'] = 'navigation'
-    speed_kmh: float = Field(default=21.6, ge=0, le=100)
+    speed_kmh: float = Field(default=21.6, ge=0, le=MAX_MAP_SPEED_KMH)
     dt: float = Field(default=.05, ge=.02, le=.1)
     min_gap: float = Field(default=.8, ge=.3, le=5)
     return_speed_kmh: float = Field(default=8., ge=2, le=20)
     arrival_distance: float = Field(default=.5, ge=.1, le=2)
     record_telemetry: bool = False
     record_video: bool = False
+    # 算法目录的启用项与参数值（见 backend/algorithms.py）
+    algorithms: dict = Field(default_factory=dict)
 
     @field_validator('mode')
     @classmethod
     def only_available_transport(cls,value):
-        if value!='virtual':raise ValueError('真实物理车尚未通过 ROS 接入，当前仅支持控制 CARLA 虚拟车')
         return value
 
 
@@ -42,7 +47,7 @@ class ActorConfig(BaseModel):
     goal_x: float = Field(default=-1.75, ge=-100000, le=100000)
     goal_yaw: float = Field(default=90, ge=-360, le=360)
     goal_y: float = Field(default=15., ge=-100000, le=100000)
-    speed_kmh: float = Field(default=6., ge=0, le=100)
+    speed_kmh: float = Field(default=6., ge=0, le=MAX_MAP_SPEED_KMH)
     behavior: Literal['route', 'constant', 'stationary'] = 'route'
 
 
@@ -53,7 +58,7 @@ DEFAULT_ACTORS = [
 ]
 
 PARAMETERS = [
-    ('session', 'speed_kmh', '巡航速度', 'km/h', 0, 100),
+    ('session', 'speed_kmh', '巡航速度', 'km/h', 0, MAX_MAP_SPEED_KMH),
     ('session', 'dt', '控制周期', 's', .02, .1),
     ('safety', 'min_gap', '归位安全间距', 'm', .3, 5),
     ('reset', 'return_speed_kmh', '导航归位速度', 'km/h', 2, 20),

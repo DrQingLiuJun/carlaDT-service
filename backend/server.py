@@ -9,15 +9,18 @@ import psutil
 
 class CarlaServer:
     def __init__(self, output):
-        self.root=Path(os.environ.get('CARLADT_SERVER_ROOT','/home/liumeng/deepseek_workspace/carla-build/carla-runtime'))
+        self.root=Path(os.environ.get('CARLADT_SERVER_ROOT','/home/d223/carla'))
         self.output=Path(output);self.port=2000;self.phase=None;self.error=None;self.child=None;self.exit_code=None;self._exit_seen=None;self.expected_exit=False
+    editor=Path('/home/d223/UnrealEngine_4.26/Engine/Binaries/Linux/UE4Editor')
+    project=Path('/home/d223/carla/Unreal/CarlaUE4/CarlaUE4.uproject')
     def processes(self):
         found=[]
         for p in psutil.process_iter(['name','cmdline','exe']):
             try:
                 if p.status() in [psutil.STATUS_ZOMBIE,psutil.STATUS_DEAD]:continue
-                if p.info['name'] not in ['CarlaUE4-Linux-Shipping','CarlaUE4-Linux-','CarlaUnreal.sh'] and Path(p.info['exe'] or '').name!='CarlaUE4-Linux-Shipping':continue
                 args=p.info['cmdline'] or []
+                managed_game=(p.info['exe']==str(self.editor) and str(self.project) in args and '-game' in args and '-UserDir='+str((self.output/'carla-profile').resolve())+'/' in args)
+                if not managed_game and p.info['name'] not in ['CarlaUE4-Linux-Shipping','CarlaUE4-Linux-','CarlaUnreal.sh'] and Path(p.info['exe'] or '').name!='CarlaUE4-Linux-Shipping':continue
                 port=next((int(a.split('=',1)[1]) for a in args if a.startswith('-carla-rpc-port=')),2000)
                 if port==self.port:found.append(p)
             except (psutil.Error,ValueError):continue
@@ -72,11 +75,11 @@ class CarlaServer:
             with p.open('w') as f:ini.write(f,space_around_delimiters=False)
         return ['-quality-level='+quality,'-UserDir='+str(profile)+'/']
     def start(self):
-        binary=self.root/'CarlaUE4/Binaries/Linux/CarlaUE4-Linux-Shipping'
+        binary=self.editor
         if not binary.is_file():raise ValueError('未找到 CARLA 可执行文件：'+str(binary))
         self.output.mkdir(parents=True,exist_ok=True);self.expected_exit=False;self.exit_code=None;self.error=None
         with (self.output/'carla-server.log').open('a') as log:
-            self.child=subprocess.Popen([str(binary),'CarlaUE4','-windowed','-ResX=1280','-ResY=720',f'-carla-rpc-port={self.port}',*self.profile_args()],cwd=self.root,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
+            self.child=subprocess.Popen([str(binary),str(self.project),'-game','-vulkan','-windowed','-ResX=1280','-ResY=720',f'-carla-rpc-port={self.port}',*self.profile_args()],cwd=self.root,stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
         deadline=time.monotonic()+90
         while time.monotonic()<deadline:
             if self.child.poll() is not None:
