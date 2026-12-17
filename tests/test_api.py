@@ -39,9 +39,13 @@ def test_source_cannot_change_inside_an_active_recording(tmp_path):
 def test_scene_save_validates_full_actor_set_and_does_not_require_live_control(tmp_path):
     with TestClient(create_app(tmp_path)) as c:
         assert c.post('/api/scene',json=[]).status_code==422
-        a=c.get('/api/bootstrap').json()['actors'];a[0]['goal_y']=30
+        a=c.get('/api/bootstrap').json()['actors'];a[0]['goals'].append(dict(id='target-2',x=-1.75,y=30,yaw=90))
         assert c.post('/api/scene',json=a).status_code==200
-        assert c.get('/api/bootstrap').json()['actors'][0]['goal_y']==30
+        saved=c.get('/api/bootstrap').json()['actors'][0]
+        assert saved['goals']==a[0]['goals'] and saved['goal_y']==30
+        a[0]['goals'].clear()
+        assert c.post('/api/scene',json=a).status_code==200
+        assert c.get('/api/bootstrap').json()['actors'][0]['goals']==[]
         assert c.get('/api/bootstrap').json()['source']=='live'
 
 

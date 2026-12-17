@@ -5,6 +5,9 @@ import itertools
 import json
 import math
 import time
+try:from backend.planning_cancel import check_cancelled
+except ModuleNotFoundError:from planning_cancel import check_cancelled
+from copy import copy
 from pathlib import Path
 
 try:
@@ -137,7 +140,7 @@ def analytic(start,goal,base,wheelbase,steer,free,reverse=True,max_length=None):
         a,b = (start,goal) if direction>0 else ((start[0],start[1],start[2]+180.),(goal[0],goal[1],goal[2]+180.))
         def check(x,y,yaw=None):
             return free(x,y,None if yaw is None else yaw-(180. if direction<0 else 0.))
-        for raw in forward_connections(a,b,wheelbase,steer,is_free=check,spacing=.12):
+        for raw in forward_connections(a,b,wheelbase,steer,is_free=check,spacing=.12,max_length=limit):
             if _length(raw)>limit:
                 continue
             return [(x,y,yaw-(180. if direction<0 else 0.),curvature*direction,base) for x,y,yaw,curvature in raw]
@@ -184,16 +187,20 @@ def reeds_shepp(start,goal,base,wheelbase,steer,free,max_length=math.inf):
     return None
 
 
-def hybrid(start,goal,base,wheelbase,steer,free,deadline,heuristic=None):
+def hybrid(start,goal,base,wheelbase,steer,free,deadline,heuristic=None,lane_rules=None,offset=0.,validate_candidate=None,lattice=(.36,.68)):
     """Exact bicycle lattice, analytic forward/reverse goal links, and cusp stops."""
     limit = math.tan(math.radians(steer))/wheelbase
+    directed = lane_rules is not None
     def key(node):
-        return round(node[0]/.18),round(node[1]/.18),round(angle(node[2])/4.),node[3]
+        grid = lattice[0] if directed else .18
+        return round(node[0]/grid),round(node[1]/grid),round(angle(node[2])/4.),node[3]
     def estimate(node):
         distance = math.hypot(goal[0]-node[0],goal[1]-node[1])
         if heuristic:
-            distance = max(distance,heuristic(node[0],node[1]))
-        return distance+.03*abs(angle(goal[2]-node[2]))
+            query = center_pose(node,offset) if directed else node
+            estimate_from_map = heuristic(query[0],query[1])
+            distance = estimate_from_map if directed else max(distance,estimate_from_map)
+        return distance+(.025 if directed else .03)*abs(angle(goal[2]-node[2]))
     serial = itertools.count()
     source = tuple(start)+(1,)
     queue = [(estimate(source),next(serial),0.,source,None,None)]
@@ -201,6 +208,7 @@ def hybrid(start,goal,base,wheelbase,steer,free,deadline,heuristic=None):
     parents = {}
     expansions = 0
     while queue and time.monotonic()<deadline:
+        check_cancelled()
         _,_,cost,node,parent,edge = heapq.heappop(queue)
         k = key(node)
         if cost>best.get(k,math.inf)+1e-8 or k in parents:
@@ -208,8 +216,8 @@ def hybrid(start,goal,base,wheelbase,steer,free,deadline,heuristic=None):
         parents[k] = parent,edge,node
         expansions += 1
         distance = math.hypot(goal[0]-node[0],goal[1]-node[1])
-        if expansions%30==1 and distance<12.:
-            tail = analytic(node[:3],goal,base,wheelbase,steer,free,max_length=distance+8.)
+        if expansions%(13 if directed else 30)==1 and distance<(10. if directed else 12.):
+            tail = analytic(node[:3],goal,base,wheelbase,steer,free,max_length=distance+(12. if directed else 8.))
             if tail:
                 chain = []
                 current = k
@@ -221,14 +229,17 @@ def hybrid(start,goal,base,wheelbase,steer,free,deadline,heuristic=None):
                 for segment in reversed(chain):
                     result.extend(segment)
                 result.extend(tail[1:])
-                return result
-        for direction in (1,-1):
-            for fraction in (-1.,-.5,0.,.5,1.):
+                if not validate_candidate or validate_candidate(result):
+                    return result
+        directions = (node[3],-node[3]) if directed else (1,-1)
+        fractions = (0.,-1.,1.,-.5,.5) if directed else (-1.,-.5,0.,.5,1.)
+        for direction in directions:
+            for fraction in fractions:
                 curvature = limit*fraction
-                step = .45 if distance>2. else .25
+                step = lattice[1] if directed else .45 if distance>2. else .25
                 x,y,yaw = node[0],node[1],math.radians(node[2])
                 segment = []
-                count = math.ceil(step/.12)
+                count = 4 if directed else math.ceil(step/.12)
                 ds = direction*step/count
                 for _ in range(count):
                     next_yaw = yaw+curvature*ds
@@ -240,15 +251,23 @@ def hybrid(start,goal,base,wheelbase,steer,free,deadline,heuristic=None):
                     yaw = next_yaw
                     if not free(x,y,math.degrees(yaw)):
                         break
+                    if directed:
+                        cx,cy,heading = center_pose((x,y,math.degrees(yaw)),offset)
+                        reference = lane_rules.reference(cx,cy)
+                        if reference and not lane_rules.is_bidirectional(cx,cy) and not lane_rules.endpoint_maneuver(cx,cy) and abs(angle(heading + (180. if direction<0 else 0.) - reference['yaw'])) > lane_rules.settings.get('lane_heading_tolerance_deg',100.):
+                            break
                     segment.append((x,y,math.degrees(yaw),curvature,base))
                 if len(segment)!=count:
                     continue
                 child = x,y,math.degrees(yaw),direction
                 ck = key(child)
-                new_cost = cost+step*(1. if direction>0 else 1.35)+(.8 if direction!=node[3] else 0.)+.05*step*abs(fraction)
+                if directed:
+                    new_cost = cost+step*(1. if direction>0 else 1.4)+(.9 if direction!=node[3] else 0.)+.03*abs(fraction)
+                else:
+                    new_cost = cost+step*(1. if direction>0 else 1.35)+(.8 if direction!=node[3] else 0.)+.05*step*abs(fraction)
                 if new_cost<best.get(ck,math.inf):
                     best[ck] = new_cost
-                    heapq.heappush(queue,(new_cost+1.15*estimate(child),next(serial),new_cost,child,k,segment))
+                    heapq.heappush(queue,(new_cost+(1.6 if directed else 1.15)*estimate(child),next(serial),new_cost,child,k,segment))
     return None
 
 
@@ -267,7 +286,19 @@ class Roadmap:
             self.surface=prep(planning_surface)
         self.footprint=lambda x,y,yaw:self.surface.covers(body_polygon(x,y,yaw,width,length,margin=.015))
         self.exact=lambda x,y,yaw:self.surface.covers(body_polygon(x,y,yaw,width,length))
-        self.nodes,self.waypoints = [],[]
+        self._road_map = road_map
+        self._nodes = None
+        self._base_neighbors = None
+        self.edges = {}
+
+    @property
+    def nodes(self):
+        if self._nodes is None:
+            self._build_nodes(self._road_map, self.offset)
+        return self._nodes
+
+    def _build_nodes(self, road_map, offset):
+        self._nodes,self.waypoints = [],[]
         for wp in road_map.generate_waypoints(3.):
             if str(wp.lane_type).split('.')[-1]!='Driving':
                 continue
@@ -275,7 +306,7 @@ class Roadmap:
             for reverse_heading in (0.,180.):
                 center = location.x,location.y,wp.transform.rotation.yaw+reverse_heading
                 if self.footprint(*center) and self.free(*rear_pose(center,offset)):
-                    self.nodes.append(rear_pose(center,offset))
+                    self._nodes.append(rear_pose(center,offset))
                     self.waypoints.append(wp)
         self.edges = {}
         self.load_roadmap()
@@ -322,6 +353,73 @@ class Roadmap:
             self.traffic_rules.validate(centers)
         return centers,rear
 
+    def forward_turn(self, start, goal, time_budget=18.):
+        """Try a wider turn through the local road surface, with the original poses."""
+        from shapely.geometry import Point
+        if not self.traffic_rules or math.hypot(goal[0]-start[0], goal[1]-start[1]) > 36.:
+            return None
+        padded = copy(self)
+        # Use stable dimensions for the search. Its footprint margin covers the
+        # sub-millimetre precision of the native CARLA geometry.
+        padded.width = round(self.width,3) + .065
+        padded.length = round(self.length,3) + .065
+        padded.offset = round(self.offset,3)
+        # The lane search has its own sampling order at road boundaries.
+        # Use one fresh cache for the fallback and its final traffic audit.
+        self.traffic_rules.cache.clear()
+        source, target = rear_pose(start,padded.offset), rear_pose(goal,padded.offset)
+        grid = .6
+        ox,oy = min(source[0],target[0])-27., min(source[1],target[1])-17.
+        width = int((max(source[0],target[0])-ox+18.)/grid)
+        height = int((max(source[1],target[1])-oy+15.)/grid)
+        def cell(x,y):
+            return round((x-ox)/grid), round((y-oy)/grid)
+        free = set()
+        for i in range(width):
+            for j in range(height):
+                x,y = ox+i*grid, oy+j*grid
+                if all(self.surface.covers(Point(x+dx,y+dy)) for dx,dy in ((0,0),(1.4,0),(-1.4,0),(0,1.4),(0,-1.4))):
+                    free.add((i,j))
+        end = cell(*goal[:2])
+        distances, queue = {end:0.}, [(0.,end)]
+        neighbors = [(i,j,grid*math.hypot(i,j)) for i in (-1,0,1) for j in (-1,0,1) if i or j]
+        while queue:
+            check_cancelled()
+            distance,(i,j) = heapq.heappop(queue)
+            if distance != distances[i,j]:
+                continue
+            for di,dj,step in neighbors:
+                child = i+di,j+dj
+                if child in free and distance+step < distances.get(child,math.inf):
+                    distances[child] = distance+step
+                    heapq.heappush(queue,(distance+step,child))
+        def heuristic(x,y):
+            i,j = cell(x,y)
+            distance = distances.get((i,j))
+            if distance is None:
+                distance = min(distances.get((i+dx,j+dy),math.inf)+grid*math.hypot(dx,dy) for dx in range(-2,3) for dy in range(-2,3))
+            return distance if math.isfinite(distance) else 1.3*math.hypot(x-goal[0],y-goal[1])
+        validated = None
+        def accept(rows):
+            nonlocal validated
+            if -1 in gears(rows):
+                return False
+            try:
+                validated = padded.validate(rows,source,target)
+            except ValueError:
+                return False
+            return True
+        # A small change of starting pose can move a viable connection between lattice cells.
+        curvature = math.tan(math.radians(self.steer))/self.wheelbase
+        padded.wheelbase = round(self.wheelbase,3)
+        padded.steer = math.degrees(math.atan(curvature*padded.wheelbase))
+        for fraction, lattice in ((1.,(.32,.60)), (1.,(.36,.68)), (.99,(.36,.68))):
+            steer = math.degrees(math.atan(curvature*padded.wheelbase*fraction))
+            hybrid(source,target,self.base,padded.wheelbase,steer,padded.free,time.monotonic()+time_budget/3,heuristic=heuristic,lane_rules=padded.traffic_rules,offset=padded.offset,validate_candidate=accept,lattice=lattice)
+            if validated:
+                return validated
+        return validated
+
     def plan(self,start,goal,time_budget=35.,endpoint_edges=None):
         deadline = time.monotonic()+time_budget
         rear_start,rear_goal = rear_pose(start,self.offset),rear_pose(goal,self.offset)
@@ -336,20 +434,56 @@ class Roadmap:
         if endpoint_edges:
             self.edges.update(endpoint_edges)
         bases = [self.base,self.base]+self.waypoints
+        if self._base_neighbors is None:
+            base_nb = {}
+            n_static = len(self.nodes)
+            for idx_s in range(n_static):
+                p = self.nodes[idx_s]
+                nearby = []
+                for j_s in range(n_static):
+                    if j_s == idx_s:
+                        continue
+                    q = self.nodes[j_s]
+                    dx, dy = q[0] - p[0], q[1] - p[1]
+                    if abs(dx) > 15. or abs(dy) > 15.:
+                        continue
+                    d = math.hypot(dx, dy)
+                    if d <= 15. and abs(angle(q[2] - p[2])) < 100.:
+                        nearby.append((d, j_s + 2))
+                nearby.sort()
+                base_nb[idx_s + 2] = [j for _, j in nearby[:14]]
+            self._base_neighbors = base_nb
         neighbors = {}
-        for index,p in enumerate(nodes):
-            nearby = [(math.hypot(q[0]-p[0],q[1]-p[1]),j) for j,q in enumerate(nodes) if j!=index]
-            nearby = [row for row in nearby if row[0] <= (20. if index==0 else 15.)]
-            nearby.sort()
-            neighbors[index] = [j for _,j in nearby if j==1 or abs(angle(nodes[j][2]-p[2]))<100.][:(30 if index==0 else 14)]
-            neighbors[index] = list(dict.fromkeys(neighbors[index]+[j for i,j in self.edges if i==index]))
-            if index!=1 and math.hypot(p[0]-rear_goal[0],p[1]-rear_goal[1])<=18.:
-                neighbors[index].insert(0,1)
+        # Start node (0) neighbors
+        near0 = []
+        for j in range(1, len(nodes)):
+            q = nodes[j]
+            d = math.hypot(q[0] - rear_start[0], q[1] - rear_start[1])
+            if d <= 22. and (j == 1 or abs(angle(q[2] - rear_start[2])) < 110.):
+                near0.append((d, j))
+        near0.sort()
+        neighbors[0] = list(dict.fromkeys([j for _, j in near0[:30]] + [j for i, j in self.edges if i == 0]))
+        if math.hypot(rear_start[0] - rear_goal[0], rear_start[1] - rear_goal[1]) <= 20. and 1 not in neighbors[0]:
+            neighbors[0].insert(0, 1)
+        neighbors[1] = []
+        edge_out = {}
+        for i, j in self.edges:
+            edge_out.setdefault(i, []).append(j)
+        for index in range(2, len(nodes)):
+            p = nodes[index]
+            nb = list(self._base_neighbors.get(index, ()))
+            extra = edge_out.get(index)
+            if extra:
+                nb = list(dict.fromkeys(nb + extra))
+            if math.hypot(p[0] - rear_goal[0], p[1] - rear_goal[1]) <= 20.:
+                nb.insert(0, 1)
+            neighbors[index] = nb
         serial = itertools.count()
         costs,parents = {0:0.},{}
         queue = [(math.hypot(goal[0]-start[0],goal[1]-start[1]),next(serial),0.,0)]
         failed = []
         while queue and time.monotonic()<deadline:
+            check_cancelled()
             _,_,cost,index = heapq.heappop(queue)
             if cost!=costs.get(index):
                 continue
@@ -369,7 +503,12 @@ class Roadmap:
                     break
                 cache_key = (index,child)
                 if cache_key not in self.edges:
-                    self.edges[cache_key] = analytic(nodes[index],nodes[child],bases[index],self.wheelbase,self.steer,self.free,max_length=math.hypot(nodes[index][0]-nodes[child][0],nodes[index][1]-nodes[child][1])+10.)
+                    dist_ij = math.hypot(nodes[index][0]-nodes[child][0],nodes[index][1]-nodes[child][1])
+                    ep_edge = (index == 0 or child == 1)
+                    edge_route = analytic(nodes[index],nodes[child],bases[index],self.wheelbase,self.steer,self.free,reverse=False,max_length=dist_ij+10.)
+                    if not edge_route and ep_edge and dist_ij <= 16.:
+                        edge_route = analytic(nodes[index],nodes[child],bases[index],self.wheelbase,self.steer,self.free,reverse=True,max_length=dist_ij+12.)
+                    self.edges[cache_key] = edge_route
                 route = self.edges[cache_key]
                 traffic_cost=self.traffic_rules.route_cost(route,self.offset) if route and self.traffic_rules else 0.
                 if not math.isfinite(traffic_cost):
@@ -392,71 +531,131 @@ class Roadmap:
             additions = {}
             for source,target in ((0,None),(None,1)):
                 pose = rear_start if source==0 else rear_goal
-                choices = sorted((math.hypot(q[0]-pose[0],q[1]-pose[1])+.03*abs(angle(q[2]-pose[2])),i) for i,q in enumerate(nodes[2:],2) if math.hypot(q[0]-pose[0],q[1]-pose[1])<14.)
-                for _,other in choices[:4]:
+                choices = sorted((math.hypot(q[0]-pose[0],q[1]-pose[1])+.03*abs(angle(q[2]-pose[2])),i) for i,q in enumerate(nodes[2:],2) if math.hypot(q[0]-pose[0],q[1]-pose[1])<18.)
+                found_ep = False
+                for _,other in choices[:6]:
                     i,j = (0,other) if source==0 else (other,1)
                     if self.edges.get((i,j)):
+                        found_ep = True
                         break
-                    route = hybrid(nodes[i],nodes[j],bases[i],self.wheelbase,self.steer,self.free,time.monotonic()+3.)
-                    if route:
+                    route = analytic(nodes[i],nodes[j],bases[i],self.wheelbase,self.steer,self.free,reverse=True,max_length=math.hypot(nodes[i][0]-nodes[j][0],nodes[i][1]-nodes[j][1])+14.)
+                    if route and (self.traffic_rules is None or math.isfinite(self.traffic_rules.route_cost(route,self.offset))):
                         additions[i,j] = route
+                        found_ep = True
                         break
+                if not found_ep:
+                    for _,other in choices[:4]:
+                        i,j = (0,other) if source==0 else (other,1)
+                        route = hybrid(nodes[i],nodes[j],bases[i],self.wheelbase,self.steer,self.free,time.monotonic()+1.6)
+                        if route and (self.traffic_rules is None or math.isfinite(self.traffic_rules.route_cost(route,self.offset))):
+                            additions[i,j] = route
+                            break
             if additions:
-                return self.plan(start,goal,time_budget=max(5.,time_budget/2.),endpoint_edges=additions)
-        local_deadline = max(deadline,time.monotonic()+6.)
-        route = hybrid(rear_start,rear_goal,self.base,self.wheelbase,self.steer,self.free,local_deadline)
+                return self.plan(start,goal,time_budget=max(4.,min(8.,time_budget/2.)),endpoint_edges=additions)
+        local_deadline = max(deadline,time.monotonic()+4.5)
+        def acceptable(candidate):
+            try:
+                self.validate(candidate,rear_start,rear_goal)
+                return True
+            except ValueError:
+                return False
+        route = hybrid(rear_start,rear_goal,self.base,self.wheelbase,self.steer,self.free,local_deadline,validate_candidate=acceptable)
         if route:
             return self.validate(route,rear_start,rear_goal)
         raise ValueError('在规划预算内未找到满足整车边界的换道/倒车路线')
 
-    def resolve_pose(self,pose,maximum=1.5,align_heading=False):
-        """Keep feasible poses; optionally snap an infeasible goal to a safe lane pose."""
+    def resolve_pose(self,pose,maximum=None,align_heading=False):
+        """Keep feasible poses or move a blocked target to the nearest full-body free pose."""
         def feasible(candidate):
             return self.exact(*candidate) and self.free(*rear_pose(candidate,self.offset))
 
-        if feasible(pose):
+        def launchable(candidate):
+            if not feasible(candidate):
+                return False
+            # Verify the vehicle can roll forward 0.45 m (straight or gentle left/right arc)
+            # without immediately clipping a curved road boundary.
+            x0, y0, yaw0 = candidate
+            rad0 = math.radians(yaw0)
+            k_max = math.tan(math.radians(min(self.steer, 25.0))) / max(self.wheelbase, 0.5)
+            for k in (0.0, 0.7 * k_max, -0.7 * k_max):
+                ok = True
+                for ds in (0.20, 0.45):
+                    dyaw = math.degrees(k * ds)
+                    mid = rad0 + 0.5 * k * ds
+                    if not self.exact(x0 + ds * math.cos(mid), y0 + ds * math.sin(mid), angle(yaw0 + dyaw)):
+                        ok = False
+                        break
+                if ok:
+                    return True
+            return False
+
+        if launchable(pose):
             return pose
-        location = self.base.transform.location
-        query = type(location)(x=pose[0],y=pose[1],z=location.z)
-        nearest = self.map.get_waypoint(query)
+        # First try small inward lateral/radial shifts (<= 0.55 m map, ~3.5 cm physical)
+        # keeping the measured heading intact so curb-grazing starts can steer smoothly inward.
+        shift_dirs = [complex(math.cos(i * math.tau / 32), math.sin(i * math.tau / 32)) for i in range(32)]
+        for shift in (0.10, 0.20, 0.30, 0.40, 0.55):
+            cands = []
+            for d in shift_dirs:
+                cand = (pose[0] + shift * d.real, pose[1] + shift * d.imag, pose[2])
+                if launchable(cand):
+                    cands.append(cand)
+            if cands:
+                return min(cands, key=lambda item: math.hypot(item[0] - pose[0], item[1] - pose[1]))
+        yaw_offsets = [0.]
+        for degrees in range(5,181,5):
+            yaw_offsets.extend((float(degrees),float(-degrees)))
+        for offset in yaw_offsets:
+            candidate=(pose[0],pose[1],angle(pose[2]+offset))
+            if launchable(candidate):
+                return candidate
+        for offset in yaw_offsets:
+            candidate=(pose[0],pose[1],angle(pose[2]+offset))
+            if feasible(candidate):
+                return candidate
+        bounds=self.surface.context.bounds
+        maximum=maximum if maximum is not None else math.hypot(bounds[2]-bounds[0],bounds[3]-bounds[1])
         directions = []
-        if nearest:
-            delta = complex(nearest.transform.location.x-pose[0],nearest.transform.location.y-pose[1])
-            if abs(delta)>1e-5:
-                directions.append(delta/abs(delta))
-        directions.extend(complex(math.cos(i*math.pi/12),math.sin(i*math.pi/12)) for i in range(24))
-        for shift in (.04,.08,.12,.2,.3,.45,.6,.8,1.,1.25,maximum):
+        for index in range(32):
+            direction=complex(math.cos(index*math.tau/32),math.sin(index*math.tau/32))
+            directions.append(direction)
+        shift=.05
+        while shift<=maximum:
+            candidates=[]
             for direction in directions:
-                candidate = pose[0]+shift*direction.real,pose[1]+shift*direction.imag,pose[2]
-                if feasible(candidate):
-                    return candidate
-        if align_heading and nearest:
-            from collections import deque
-            pending = deque([(nearest,0.)])
-            visited,best = set(),None
-            while pending and len(visited)<256:
-                waypoint,travelled = pending.popleft()
-                key = waypoint.road_id,waypoint.lane_id,round(waypoint.s,2)
-                if key in visited:
-                    continue
-                visited.add(key)
-                point = waypoint.transform.location
-                distance = math.hypot(point.x-pose[0],point.y-pose[1])
-                if distance<=maximum and str(waypoint.lane_type).split('.')[-1]=='Driving':
-                    for yaw in (waypoint.transform.rotation.yaw,waypoint.transform.rotation.yaw+180.):
-                        candidate = point.x,point.y,angle(yaw)
-                        heading_delta = abs(angle(candidate[2]-pose[2]))
-                        if heading_delta<=90. and feasible(candidate):
-                            score = distance+.01*heading_delta
-                            if best is None or score<best[0]:
-                                best = score,candidate
-                if travelled>maximum+.3:
-                    continue
-                for neighbor in waypoint.next(.2)+waypoint.previous(.2):
-                    next_key = neighbor.road_id,neighbor.lane_id,round(neighbor.s,2)
-                    next_distance = travelled+math.hypot(neighbor.transform.location.x-point.x,neighbor.transform.location.y-point.y)
-                    if next_key not in visited and next_distance<=maximum+.5:
-                        pending.append((neighbor,next_distance))
-            if best:
-                return best[1]
+                candidate=(pose[0]+shift*direction.real,pose[1]+shift*direction.imag,pose[2])
+                if feasible(candidate):candidates.append(candidate)
+            if candidates:
+                best=min(candidates,key=lambda item:math.hypot(item[0]-pose[0],item[1]-pose[1]))
+                radius=math.hypot(best[0]-pose[0],best[1]-pose[1])
+                for refined in (max(.01,radius-.05),max(.01,radius-.03),max(.01,radius-.01)):
+                    for index in range(64):
+                        direction=complex(math.cos(index*math.tau/64),math.sin(index*math.tau/64))
+                        candidate=(pose[0]+refined*direction.real,pose[1]+refined*direction.imag,pose[2])
+                        if feasible(candidate):return candidate
+                return best
+            shift+=.05
+        if align_heading:
+            location=self.base.transform.location
+            query=type(location)(x=pose[0],y=pose[1],z=location.z)
+            nearest=self.map.get_waypoint(query)
+            if nearest:
+                from collections import deque
+                pending=deque([(nearest,0.)]);visited=set();best=None
+                while pending and len(visited)<2000:
+                    waypoint,travelled=pending.popleft()
+                    key=waypoint.road_id,waypoint.lane_id,round(waypoint.s,2)
+                    if key in visited:continue
+                    visited.add(key);point=waypoint.transform.location
+                    distance=math.hypot(point.x-pose[0],point.y-pose[1])
+                    if distance<=maximum and str(waypoint.lane_type).split('.')[-1]=='Driving':
+                        for yaw in (waypoint.transform.rotation.yaw,waypoint.transform.rotation.yaw+180.):
+                            candidate=(point.x,point.y,angle(yaw))
+                            if feasible(candidate) and (best is None or distance<best[0]):best=(distance,candidate)
+                    if travelled>maximum+1.:continue
+                    for neighbor in waypoint.next(.5)+waypoint.previous(.5):
+                        next_key=neighbor.road_id,neighbor.lane_id,round(neighbor.s,2)
+                        next_distance=travelled+math.hypot(neighbor.transform.location.x-point.x,neighbor.transform.location.y-point.y)
+                        if next_key not in visited and next_distance<=maximum+1.:pending.append((neighbor,next_distance))
+                if best:return best[1]
         raise ValueError('所选位姿无法容纳完整车身，请调整道路内位置或航向')

@@ -31,6 +31,7 @@ VEHICLE_CENTER_FORWARD_M = {
     car: offset + VEHICLE_CONTACT_TRIM_M.get(car, 0.0)
     for car, offset in REGISTRATION['vehicle_center_forward_m'].items()
 }
+GEOMETRIC_CENTER_FRAME = 'vehicle_geometric_center'
 
 
 def mocap_to_map(x, y, yaw):

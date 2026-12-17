@@ -48,12 +48,14 @@ def test_csv_fixed_schema_records_all_cars_in_common_frame_without_fabricating_m
     assert float(rows[0]['virtual_y_m']) == pytest.approx(2.)
     assert float(rows[0]['virtual_speed_m_s']) == pytest.approx(.1)
     assert float(rows[0]['virtual_desired_speed_m_s']) == pytest.approx(.12)
-    assert float(rows[0]['physical_x_m']) == pytest.approx(1.01)
+    assert info['coordinate_frame'] == 'vehicle_geometric_center'
+    assert float(rows[0]['physical_x_m']) == pytest.approx(1.01 + .0393 * math.cos(.31))
+    assert float(rows[0]['physical_y_m']) == pytest.approx(2. + .0393 * math.sin(.31))
     assert rows[1]['physical_x_m'] == '' and rows[1]['virtual_throttle'] == ''
     assert rows[0]['physical_linear_command_m_s'] == ''
-    assert float(rows[0]['physical_target_x_m']) == pytest.approx(1. - .0393 * math.cos(.3))
-    assert float(rows[0]['physical_target_y_m']) == pytest.approx(2. - .0393 * math.sin(.3))
-    assert float(rows[0]['physical_error_longitudinal_m']) == pytest.approx(.01 * math.cos(.3) + .0393)
+    assert float(rows[0]['physical_target_x_m']) == pytest.approx(1.)
+    assert float(rows[0]['physical_target_y_m']) == pytest.approx(2.)
+    assert float(rows[0]['physical_error_longitudinal_m']) == pytest.approx(.01 * math.cos(.3) + .0393 * math.cos(.01))
 
 
 def test_controller_commands_are_kept_separate_from_measured_speed(tmp_path):

@@ -17,12 +17,14 @@ import time
 import urllib.request
 from collections import deque
 
+from scripts.vehicle_registry import BUILT_IN_CARS, car_order, default_pose, mocap_car_id, read_configuration
+
 from .coords import PHYSICAL_VEHICLE_M, X_SCALE, Y_SCALE, mocap_to_map, rigid_to_center
 
 URLS = [u.strip() for u in os.environ.get(
     'CARLADT_FLEET_URL',
     'http://127.0.0.1:8790/fleet,http://192.168.31.222:8790/fleet').split(',') if u.strip()]
-NAMES = ['Rcar1', 'Rcar2', 'Rcar3']
+NAMES = list(BUILT_IN_CARS)
 LABELS = {'Rcar1': 'Rcar1', 'Rcar2': 'Rcar2', 'Rcar3': 'Rcar3'}
 STALE_S = 2.0
 # 键盘控制转发目标：本机 ROS 桥的 /cmd（由它发布到 /RcarN/cmd_vel）
@@ -152,29 +154,64 @@ class FleetSource:
         self.online = False
         self.error = None
         self.url = self.urls[0] if self.urls else None
-        self.hosts = dict(HOSTS)
+        self.hosts = {}
+        self.registrations = {}
+        self.hidden = set()
+        self.scene_order = {}
+        self.monitors = {}
         self.resource_samples = {}
-        self.speed_history = {name: deque(maxlen=8) for name in NAMES}
-        self.speeds = {name: None for name in NAMES}
-        # 每辆车最近一次 ping 通的时刻（0 表示从未通过）
-        self.ping = {name: 0.0 for name in NAMES}
+        self.speed_history = {}
+        self.speeds = {}
+        self.ping = {}
+        self.apply_configuration(read_configuration())
         threading.Thread(target=self._loop, daemon=True).start()
-        for name, host in self.hosts.items():
-            threading.Thread(target=self._ping_loop, args=(name, host), daemon=True).start()
-            threading.Thread(target=self._resource_loop, args=(name, host), daemon=True).start()
 
-    def _resource_loop(self, name, host):
-        while True:
+    def apply_configuration(self, config):
+        hidden = set(config['hidden'])
+        registrations = config['vehicles']
+        hosts = {**HOSTS, **{name: value['ip'] for name, value in registrations.items()}}
+        hosts = {name: host for name, host in hosts.items() if name not in hidden}
+        new_workers = []
+        with self.lock:
+            for name, stop in list(self.monitors.items()):
+                if name not in hosts or hosts[name] != self.hosts.get(name):
+                    stop.set()
+                    self.monitors.pop(name)
+                    for cache in (self.resource_samples, self.speed_history, self.speeds, self.ping):
+                        cache.pop(name, None)
+            for name, host in hosts.items():
+                if name in self.monitors:
+                    if registrations.get(name, {}).get('pose_topic') != self.registrations.get(name, {}).get('pose_topic'):
+                        self.speed_history[name].clear()
+                        self.speeds[name] = None
+                    continue
+                stop = threading.Event()
+                self.monitors[name] = stop
+                self.speed_history[name] = deque(maxlen=8)
+                self.speeds[name] = None
+                self.ping[name] = 0.0
+                new_workers.append((name, host, stop))
+            self.hosts = hosts
+            self.registrations = registrations
+            self.hidden = hidden
+            self.scene_order = config['scene_order']
+        for args in new_workers:
+            threading.Thread(target=self._ping_loop, args=args, daemon=True).start()
+            threading.Thread(target=self._resource_loop, args=args, daemon=True).start()
+
+    def _resource_loop(self, name, host, stop):
+        while not stop.is_set():
             try:
                 with urllib.request.urlopen('http://%s:%d/resources' % (host, RESOURCE_PORT), timeout=.8) as response:
                     payload = json.load(response)
                 payload['sample_t'], payload['t'] = payload.get('t'), time.time()
                 if payload.get('car') == name and resource_values(payload, time.time()) is not None:
                     with self.lock:
-                        self.resource_samples[name] = payload
+                        if not stop.is_set():
+                            self.resource_samples[name] = payload
             except (OSError, ValueError, TypeError, AttributeError):
                 pass
-            time.sleep(2.)
+            stop.wait(2.)
 
     @staticmethod
     def _ping_once(host):
@@ -188,12 +225,13 @@ class FleetSource:
         except (OSError, subprocess.SubprocessError):
             return False
 
-    def _ping_loop(self, name, host):
-        while True:
+    def _ping_loop(self, name, host, stop):
+        while not stop.is_set():
             if self._ping_once(host) or self._ping_once(host):
                 with self.lock:
-                    self.ping[name] = time.time()
-            time.sleep(PING_INTERVAL)
+                    if not stop.is_set():
+                        self.ping[name] = time.time()
+            stop.wait(PING_INTERVAL)
 
     def _poll(self):
         last_error = None
@@ -213,7 +251,7 @@ class FleetSource:
                 if payload is not None:
                     vehicles = payload.get('vehicles') if isinstance(payload, dict) else None
                     self.vehicles = vehicles if isinstance(vehicles, dict) else {}
-                    for name in NAMES:
+                    for name in self.speed_history:
                         item = self.vehicles.get(name)
                         self.speeds[name] = update_speed(self.speed_history[name], item if isinstance(item, dict) else {})
                     self.online = True
@@ -224,25 +262,35 @@ class FleetSource:
                     self.error = error
             time.sleep(0.2)
 
-    def drive(self, car, linear, angular, steer=None):
+    def host_for(self, car):
+        with self.lock:
+            return self.hosts.get(car) if isinstance(car, str) else None
+
+    def drive(self, car, linear, angular, steer=None, require_driver=False):
         """把键盘控制量转给 ROS 桥，由桥发布到 /<car>/cmd_vel。
 
         语义与车上 yahboom_keyboard 一致：linear 为 m/s，angular 为 rad/s，
         持续下发；桥侧另有 1 秒超时自动停车。
         """
-        if car not in NAMES:
+        if not self.host_for(car):
             raise ValueError('未知车辆：' + str(car))
         # steer 为前轮转角（弧度）。车端 Ackman 驱动用 Twist.linear.y 承载转角，
         # 与线速度无关，所以原地也能打方向，倒车时方向不会反。
-        body = {'car': car, 'linear': float(linear), 'angular': float(angular)}
+        body = {'car': car, 'linear': float(linear), 'angular': float(angular), 'require_driver': require_driver}
         if steer is not None:
             body['steer'] = float(steer)
+        elif car == 'Rcar1':
+            body['angular'] = max(-1.0, min(1.0, float(angular) / math.radians(35.0)))
         payload = json.dumps(body).encode('utf-8')
         request = urllib.request.Request(CMD_URL, data=payload, method='POST',
                                          headers={'Content-Type': 'application/json'})
         try:
             with urllib.request.urlopen(request, timeout=1.5) as response:
                 return json.loads(response.read().decode('utf-8'))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 409:
+                raise ValueError('车端底盘控制节点尚未就绪') from exc
+            raise ValueError('控制指令下发失败：' + str(exc)[:80]) from exc
         except (OSError, ValueError) as exc:
             raise ValueError('控制指令下发失败：' + str(exc)[:80])
 
@@ -256,10 +304,19 @@ class FleetSource:
             ping = dict(self.ping)
             resources = dict(self.resource_samples)
             speeds = dict(self.speeds)
+            hosts = dict(self.hosts)
+            registrations = dict(getattr(self, 'registrations', {}))
+            scene_order = dict(getattr(self, 'scene_order', {}))
+            detected = {name for name, item in raw.items() if isinstance(item, dict) and mocap_car_id(item.get('pose_topic')) == name}
+            visible = (set(NAMES) | set(registrations) | detected) - getattr(self, 'hidden', set())
         rows = []
-        for name in NAMES:
+        for name in sorted(visible, key=car_order):
+            registration = registrations.get(name, {})
             item = raw.get(name)
             item = item if isinstance(item, dict) else {}
+            if registration and (not registration.get('pose_topic') or
+                                 item.get('pose_topic') != registration.get('pose_topic')):
+                item = {k: v for k, v in item.items() if k in ('battery', 'online')}
             stamp = _number(item.get('t'))
             fresh = stamp is not None and 0 <= now - stamp <= STALE_S
             flag = item.get('online')
@@ -267,19 +324,25 @@ class FleetSource:
             reachable = (now - ping.get(name, 0.0)) <= PING_GRACE
             # 在线只看 ping：车没开机时动捕刚体仍被追踪，ROS 数据会一直「新鲜」，
             # 用它做兜底会把关机的车误判成在线，所以只认 ping（带 3 秒宽限防抖动）
-            is_online = reachable
+            resource = resource_values(resources.get(name), now)
+            is_online = reachable or (bool(registration) and resource is not None)
             row = dict(id=name,
-                       label=LABELS.get(name, name),
+                       label=registration.get('label', LABELS.get(name, name)),
+                       registered=name not in NAMES and name in registrations,
+                       ssh_username=registration.get('username', 'sunrise'),
+                       mocap_setup=registration.get('mocap_setup', 'existing'),
+                       chassis_setup=registration.get('chassis_setup', 'existing'),
+                       camera_setup=registration.get('camera_setup', 'existing'),
                        online=is_online,
                        ping=reachable,
                        ros=ros_online,
-                       host=self.hosts.get(name),
-                       pose_topic="/vrpn_mocap/"+name+"/pose", pose_valid=False, pose_timestamp=stamp,
+                       host=hosts.get(name),
+                       pose_topic=registration.get("pose_topic", item.get('pose_topic') or default_pose(name)), pose_valid=False, pose_timestamp=stamp,
                        battery=_battery(item),
                        x=None, y=None, yaw=None,
                        mocap_x=None, mocap_y=None, mocap_yaw=None,
                        mocap_center_x=None, mocap_center_y=None, v=None,
-                       resources=resource_values(resources.get(name), now) if is_online else None,
+                       resources=resource if is_online else None,
                        length=CAR_LEN, width=CAR_WID)
             if fresh:
                 x_m = _number(item.get('x'))
@@ -301,6 +364,7 @@ class FleetSource:
                     row['v'] = abs(measured) if measured is not None else speeds.get(name)
             rows.append(row)
         return dict(online=online,
+                    scene_order=scene_order,
                     error=error,
                     url=url,
                     online_count=sum(1 for row in rows if row['online']),

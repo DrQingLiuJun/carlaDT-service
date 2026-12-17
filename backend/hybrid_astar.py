@@ -7,6 +7,8 @@
 import heapq
 import math
 import time
+try:from backend.planning_cancel import check_cancelled
+except ModuleNotFoundError:from planning_cancel import check_cancelled
 
 STEP = 0.6            # 每次前进/后退的弧长（米）
 XY_RES = 0.6          # 位置栅格
@@ -59,7 +61,7 @@ def _dubins_words(start, goal, radius):
     return sorted(words, key=lambda word: sum(word[1]))
 
 
-def forward_connections(start, goal, wheelbase, max_steer_deg, is_free=None, spacing=0.10):
+def forward_connections(start, goal, wheelbase, max_steer_deg, is_free=None, spacing=0.10, max_length=math.inf):
     """Enumerate forward-only paths with exact endpoint poses and bounded curvature."""
     radius_min = wheelbase / math.tan(math.radians(max_steer_deg))
     initial = (start[0], start[1], math.radians(start[2]))
@@ -67,7 +69,29 @@ def forward_connections(start, goal, wheelbase, max_steer_deg, is_free=None, spa
     for factor in (1.0, 1.15, 1.4, 1.8, 2.3):
         radius = radius_min * factor
         for modes, lengths in _dubins_words(initial, target, radius):
+            if sum(lengths)*radius > max_length+.01:
+                continue
             x, y, yaw = initial
+            # Reject long invalid arcs cheaply. Survivors still pass every original sample.
+            if is_free is not None and sum(lengths)*radius > 3.:
+                rejected = False
+                for mode, arc in zip(modes, lengths):
+                    count = max(1, math.ceil(arc*radius/spacing))
+                    curvature = (1 if mode == 'L' else -1 if mode == 'R' else 0)/radius
+                    for i in range(12, count+12, 12):
+                        dist = min(i, count)*arc*radius/count
+                        angle = yaw + dist*curvature
+                        px = x + ((math.sin(angle)-math.sin(yaw))/curvature if curvature else dist*math.cos(yaw))
+                        py = y + ((math.cos(yaw)-math.cos(angle))/curvature if curvature else dist*math.sin(yaw))
+                        if not is_free(px, py, math.degrees(_wrap(angle))):
+                            rejected = True
+                            break
+                    if rejected:
+                        break
+                    x, y, yaw = px, py, angle
+                if rejected:
+                    continue
+                x, y, yaw = initial
             route = [(x, y, math.degrees(yaw), 0.0)]
             valid = True
             for mode, normalized_length in zip(modes, lengths):
@@ -133,6 +157,7 @@ def _grid_costs(start, goal, is_free, resolution=0.8):
     queue = [(0.0, target)]
     costs = {target: 0.0}
     while queue:
+        check_cancelled()
         cost, current = heapq.heappop(queue)
         if cost != costs[current]:
             continue
@@ -202,6 +227,7 @@ def plan(start, goal, wheelbase, max_steer_deg, allow_reverse=True,
     deadline = time.monotonic() + time_budget
 
     while frontier and expanded < max_expand:
+        check_cancelled()
         if expanded % 16 == 0 and time.monotonic() > deadline:
             break
         _, g, k, node, par = heapq.heappop(frontier)

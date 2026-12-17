@@ -11,9 +11,15 @@
 """
 import os
 import subprocess
+import json
+import math
+import re
+import time
+
+from .algorithm_profiles import SERVER_PARAMS, SERVER_SELECTION, parameter, validate_values
 
 CAR_IPS = {'Rcar1': '192.168.31.222', 'Rcar2': '192.168.31.223', 'Rcar3': '192.168.31.206'}
-CAR_PASSWORD = os.environ.get('CARLADT_CAR_PASSWORD')
+CAR_PASSWORD = os.environ.get("CARLADT_CAR_PASSWORD", "")
 CAR_USER = os.environ.get('CARLADT_CAR_USER', 'sunrise')
 DYNAMIC_NAV = '~/ros2_ws/src/dt_dynamic_nav'
 FORMATION_PKG = '~/ros2_ws/src/leader_control_ros2'
@@ -57,37 +63,39 @@ CATEGORIES = [
                   params=[
                       _p('k1', '纵向位置误差增益', 1.2, '', 0.05, 5.0, 0.05, 'backstepping', '增大则超前减速、落后追赶更积极'),
                       _p('k2', '横向纠偏增益', 18.0, '', 0.5, 40.0, 0.5, 'backstepping', '低速横向收敛速度'),
-                      _p('k3', '航向阻尼增益', 7.0, '', 0.5, 30.0, 0.5, 'backstepping', '抑制左右摆动'),
+                      _p('k3', '航向误差增益', 7.0, '1/m', 0.5, 20.0, 0.5, 'backstepping', '按目标与实测航向偏差修正转向，修正量随速度变化'),
                       _p('linear_feedforward_gain', '线速度前馈倍率', 1.0, '', 0.2, 2.0, 0.05, 'backstepping', '虚拟车线速度前馈倍率'),
                       _p('angular_feedforward_gain', '角速度前馈倍率', 1.0, '', 0.2, 2.0, 0.05, 'backstepping', '虚拟车角速度前馈倍率'),
                       _p('max_speed', '速度上限', 1.0, 'm/s', 0.02, 1.0, 0.01, 'limits', '底盘速度指令绝对值上限，目标速度可设为 0～1 m/s'),
-                      _p('max_reference_speed', '参考速度上限', 1.0, 'm/s', 0.02, 1.0, 0.01, 'limits', '计划巡航速度上限，允许三车分别设置 0～1 m/s'),
-                      _p('max_steer_deg', '前轮转角上限', 20.0, '°', 5.0, 35.0, 0.5, 'limits', ''),
+                      _p('max_reference_speed', '目标速度前馈上限', 1.0, 'm/s', 0.02, 1.0, 0.01, 'limits', '车端线速度前馈的绝对值上限'),
+                      _p('max_reference_yaw_rate', '转向角速度前馈上限', 1.0, 'rad/s', 0.05, 3.0, 0.05, 'limits', '车身偏航角速度前馈的绝对值上限'),
+                      _p('max_steer_deg', '前轮转角上限', 35.0, '°', 5.0, 35.0, 0.5, 'limits', ''),
                       _p('wheelbase', '轴距', 0.194, 'm', 0.1, 0.4, 0.001, 'limits', ''),
-                      _p('speed_kp', '速度环 Kp', 0.35, '', 0.0, 2.0, 0.05, 'speed_loop', '期望速度 - 实测速度比例反馈'),
-                      _p('speed_ki', '速度环 Ki', 0.6, '', 0.0, 3.0, 0.05, 'speed_loop', '小积分补偿稳态偏差'),
-                      _p('lateral_ki', '横向环 Ki', 3.0, '', 0.0, 10.0, 0.1, 'lateral_loop', '直线横向积分，转弯时衰减'),
+                      _p('kp', '速度环 Kp', 0.35, '', 0.0, 2.0, 0.05, 'speed_loop', '期望速度 - 实测速度比例反馈'),
+                      _p('ki', '速度环 Ki', 0.6, '', 0.0, 3.0, 0.05, 'speed_loop', '小积分补偿稳态偏差'),
+                      _p('ki', '横向环 Ki', 3.0, '', 0.0, 10.0, 0.1, 'lateral_loop', '直线横向积分，转弯时衰减'),
                       _p('position_tolerance', '到位位置容差', 0.015, 'm', 0.005, 0.2, 0.005, 'tracking', ''),
                       _p('heading_tolerance_deg', '到位航向容差', 5.0, '°', 1.0, 30.0, 0.5, 'tracking', ''),
                       _p('max_position_error', '跟踪误差保护', 0.45, 'm', 0.05, 2.0, 0.01, 'safety', '超过即停车'),
-                      _p('pose_timeout', '动捕超时保护', 0.8, 's', 0.1, 3.0, 0.1, 'safety', '动捕失效立即停车'),
+                      _p('pose_timeout', '动捕超时保护', 2.0, 's', 0.1, 2.0, 0.1, 'safety', '连续缺失达到设定时长后停车'),
+                      _p('target_timeout', '虚拟目标超时保护', 2.0, 's', 0.1, 2.0, 0.1, 'safety', '连续缺失达到设定时长后停车'),
                   ]),
              dict(id='pid', label='PID', tag='对照',
                   desc='纵向/横向/航向/速度四路 PID，参数独立，便于与反步控制对比。',
                   service='rcar{n}-pid-controller.service',
                   params=[
-                      _p('longitudinal_kp', '纵向 Kp', 0.8, '', 0.0, 5.0, 0.05, 'pid.longitudinal', '纵向位置误差'),
-                      _p('longitudinal_ki', '纵向 Ki', 0.04, '', 0.0, 2.0, 0.01, 'pid.longitudinal', ''),
-                      _p('longitudinal_kd', '纵向 Kd', 0.06, '', 0.0, 2.0, 0.01, 'pid.longitudinal', ''),
-                      _p('lateral_kp', '横向 Kp', 1.8, '', 0.0, 8.0, 0.05, 'pid.lateral', '横向轨迹误差'),
-                      _p('lateral_ki', '横向 Ki', 0.02, '', 0.0, 2.0, 0.01, 'pid.lateral', ''),
-                      _p('lateral_kd', '横向 Kd', 0.03, '', 0.0, 2.0, 0.01, 'pid.lateral', ''),
-                      _p('heading_kp', '航向 Kp', 1.3, '', 0.0, 8.0, 0.05, 'pid.heading', '航向误差 rad'),
-                      _p('heading_ki', '航向 Ki', 0.015, '', 0.0, 2.0, 0.005, 'pid.heading', ''),
-                      _p('heading_kd', '航向 Kd', 0.025, '', 0.0, 2.0, 0.005, 'pid.heading', ''),
-                      _p('speed_kp', '速度 Kp', 0.45, '', 0.0, 3.0, 0.05, 'pid.speed', '动捕速度反馈'),
-                      _p('speed_ki', '速度 Ki', 0.8, '', 0.0, 3.0, 0.05, 'pid.speed', ''),
-                      _p('speed_kd', '速度 Kd', 0.01, '', 0.0, 1.0, 0.005, 'pid.speed', ''),
+                      _p('kp', '纵向 Kp', 0.8, '', 0.0, 5.0, 0.05, 'pid.longitudinal', '纵向位置误差'),
+                      _p('ki', '纵向 Ki', 0.04, '', 0.0, 2.0, 0.01, 'pid.longitudinal', ''),
+                      _p('kd', '纵向 Kd', 0.06, '', 0.0, 2.0, 0.01, 'pid.longitudinal', ''),
+                      _p('kp', '横向 Kp', 1.8, '', 0.0, 8.0, 0.05, 'pid.lateral', '横向轨迹误差'),
+                      _p('ki', '横向 Ki', 0.02, '', 0.0, 2.0, 0.01, 'pid.lateral', ''),
+                      _p('kd', '横向 Kd', 0.03, '', 0.0, 2.0, 0.01, 'pid.lateral', ''),
+                      _p('kp', '航向 Kp', 1.3, '', 0.0, 8.0, 0.05, 'pid.heading', '航向误差 rad'),
+                      _p('ki', '航向 Ki', 0.015, '', 0.0, 2.0, 0.005, 'pid.heading', ''),
+                      _p('kd', '航向 Kd', 0.025, '', 0.0, 2.0, 0.005, 'pid.heading', ''),
+                      _p('kp', '速度 Kp', 0.45, '', 0.0, 3.0, 0.05, 'pid.speed', '动捕速度反馈'),
+                      _p('ki', '速度 Ki', 0.8, '', 0.0, 3.0, 0.05, 'pid.speed', ''),
+                      _p('kd', '速度 Kd', 0.01, '', 0.0, 1.0, 0.005, 'pid.speed', ''),
                       _p('max_speed', '速度上限', 1.0, 'm/s', 0.02, 1.0, 0.01, 'limits', ''),
                       _p('max_steer_deg', '前轮转角上限', 20.0, '°', 5.0, 35.0, 0.5, 'limits', ''),
                       _p('wheelbase', '轴距', 0.194, 'm', 0.1, 0.4, 0.001, 'limits', ''),
@@ -127,8 +135,16 @@ CATEGORY_BY_ID = {c['id']: c for c in CATEGORIES}
 
 
 def catalog():
-    """给前端的算法目录（含参数定义与默认值）。"""
-    return dict(categories=CATEGORIES)
+    """The live editor exposes only settings read by the deployed code."""
+    groups=[
+        ('model','车辆模型','car',[('kinematic','运动学模型')]),
+        ('planning','全局规划','route',[('hybrid_astar','混合 A*'),('astar','A*')]),
+        ('local','局部规划','network',[('realtime_lane','实时借道与避让'),('local_off','关闭实时重规划')]),
+        ('virtual_control','虚拟车控制','cpu',[('ackermann_pi','曲率前馈 + 低速 PI')]),
+        ('control','物理车控制','cpu',[('backstepping','反步控制'),('pid','PID')]),
+    ]
+    categories=[dict(id=key,label=label,icon=icon,algorithms=[dict(id=aid,label=name,params=SERVER_PARAMS.get(aid,[])) for aid,name in choices]) for key,label,icon,choices in groups]
+    return dict(categories=categories+[CATEGORY_BY_ID['formation']])
 
 
 def default_values():
@@ -149,7 +165,186 @@ def normalize(config_algorithms):
             for aid, vals in config_algorithms['values'].items():
                 if aid in base['values'] and isinstance(vals, dict):
                     base['values'][aid].update({k: v for k, v in vals.items() if k in base['values'][aid]})
+        if isinstance(config_algorithms.get('vehicles'),dict):
+            base['vehicles']=config_algorithms['vehicles']
     return base
+
+
+def flatten_parameters(data,prefix=''):
+    result={}
+    for key,value in data.items():
+        if key=='schema_version':
+            continue
+        path=prefix+key
+        if isinstance(value,dict):
+            result.update(flatten_parameters(value,path+'.'))
+        elif type(value) in (int,float) and math.isfinite(value):
+            result[path]=value
+    return result
+
+
+# 车端 YAML 里未被上面目录覆盖的参数，仅用于显示中文名与单位（不参与校验）。
+CONTROLLER_LABELS={
+ 'backstepping':{
+  'feedforward.preview_speed_m_s':('前馈前视速度','m/s'),
+  'feedforward.startup_preview_speed_m_s':('起步前视速度','m/s'),
+  'feedforward.steering_weight':('前馈转向权重',''),
+  'feedforward.feedback_weight':('前馈反馈权重',''),
+  'backstepping.feedback_speed_floor':('反馈速度偏置','m/s'),
+  'limits.max_acceleration':('加速度上限','m/s²'),
+  'limits.max_deceleration':('减速度上限','m/s²'),
+  'limits.max_steer_rate':('转角变化率上限',''),
+  'smoothing.reference_tau':('参考量滤波','s'),
+  'smoothing.error_tau':('误差滤波','s'),
+  'smoothing.steering_tau':('转向滤波','s'),
+  'smoothing.steering_speed_floor':('转向速度偏置','m/s'),
+  'smoothing.max_prediction':('最大预测时长','s'),
+  'motor.forward_gain':('前进电机增益',''),
+  'motor.reverse_gain':('倒车电机增益',''),
+  'motor.forward_offset':('前进死区补偿',''),
+  'motor.reverse_offset':('倒车死区补偿',''),
+  'motor.offset_transition':('死区过渡带',''),
+  'speed_loop.correction_limit':('速度环修正限幅','m/s'),
+  'speed_loop.integral_limit':('速度环积分限幅',''),
+  'speed_loop.error_tau':('速度环误差滤波','s'),
+  'speed_loop.lead_tolerance':('速度环超前容差',''),
+  'lateral_loop.integral_limit':('横向环积分限幅',''),
+  'lateral_loop.deadband':('横向环死区','m'),
+  'lateral_loop.max_curvature':('曲率上限','1/m'),
+  'lateral_loop.min_speed':('横向环最低速度','m/s'),
+  'lateral_loop.heading_limit_deg':('横向环航向限幅','°'),
+  'driver.steering_command_per_rad':('转向指令/弧度',''),
+  'driver.reverse_steering_sign':('倒车转向符号',''),
+  'driver.forward_curvature_gain':('前进曲率增益',''),
+  'tracking.terminal_speed':('末端速度','m/s'),
+  'tracking.terminal_deceleration':('末端减速度','m/s²'),
+  'tracking.terminal_k1':('末端位置增益',''),
+  'tracking.terminal_reverse_speed':('末端倒车速度','m/s'),
+  'safety.max_heading_error_deg':('跟踪航向误差保护','°'),
+  'safety.final_timeout':('终点超时保护','s'),
+  'safety.stop_hold':('停车保持时长','s'),
+  'safety.arm_timeout':('启动超时保护','s'),
+  'speed_estimator.sample_interval':('速度估计采样周期','s'),
+  'speed_estimator.alpha':('速度估计滤波系数',''),
+  'speed_estimator.max_abs_speed':('速度估计上限','m/s'),
+ },
+}
+
+
+def controller_settings(status,car):
+    if status.get('car')!=car or status.get('controller') not in ('backstepping','pid'):
+        raise ValueError('控制器身份未确认')
+    config=status.get('config') or {}
+    if config.get('error') or not isinstance(config.get('parameters'),dict) or not config.get('version'):
+        raise ValueError('控制器未返回已加载的配置')
+    values=flatten_parameters(config['parameters'])
+    labels={f"{item['group']}.{item['key']}":item for item in BY_ID[status['controller']]['params']}
+    extra=CONTROLLER_LABELS.get(status['controller'],{})
+    fields=[]
+    for path in values:
+        group,key=path.rsplit('.',1) if '.' in path else ('',path)
+        meta=labels.get(path) or {}
+        other=extra.get(path,('',''))
+        label=meta.get('label') or other[0] or key
+        unit=meta.get('unit') or other[1]
+        fields.append(parameter(path,label,None,None,None,unit=unit,group=group))
+    return dict(algorithm=status['controller'],values=values,fields=fields,source=config.get('file'),version=config['version'],loaded_at=config.get('loaded_at'))
+
+
+def save_profile(algorithms,cars,category,algorithm,values):
+    choices={group['id']:{item['id']:item for item in group['algorithms']} for group in catalog()['categories']}
+    if algorithm not in choices.get(category,{}):
+        raise ValueError('未知算法或类别')
+    if category!='control':
+        validate_values(choices[category][algorithm]['params'],values)
+    elif not isinstance(values,dict) or any(type(value) not in (int,float) or not math.isfinite(value) or not re.fullmatch(r'[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+',key) for key,value in values.items()):
+        raise ValueError('车端参数无效')
+    profiles=algorithms.setdefault('vehicles',{})
+    for car in cars:
+        config=profiles.setdefault(car,dict(selection={},values={}))
+        config['selection'][category]=algorithm
+        config['values'].setdefault(algorithm,{}).update(values)
+
+
+CONTROLLER_WRITE = r'''
+import json, pathlib, sys, tempfile, os, yaml
+from dt_dynamic_nav import backstepping_config, pid_config
+path, controller, overrides = sys.argv[1:4]
+module = backstepping_config if controller == 'backstepping' else pid_config
+source = pathlib.Path(path).resolve()
+root = pathlib.Path.home() / 'ros2_ws/src/dt_dynamic_nav/config'
+if source.parent != root.resolve() or not source.is_file():
+    raise ValueError('unexpected configuration path')
+document = yaml.safe_load(source.read_text())
+baseline = module.validate_config(document)
+for key, value in json.loads(overrides).items():
+    *parents, field = key.split('.')
+    schema, node = baseline, document
+    for group in parents:
+        schema = schema[group]
+        node = node.setdefault(group,{})
+    if field not in schema:
+        raise ValueError('unknown tuning parameter '+key)
+    node[field] = value
+module.validate_config(document)
+fd, name = tempfile.mkstemp(prefix=source.name+'.', dir=str(source.parent))
+try:
+    with os.fdopen(fd,'w') as stream:
+        yaml.safe_dump(document,stream,sort_keys=False)
+    os.chmod(name, source.stat().st_mode & 0o777)
+    os.replace(name,source)
+finally:
+    if os.path.exists(name):
+        os.unlink(name)
+'''
+
+
+def verify_controller(tracker,ip,desired,updates):
+    """Read confirmed tuning, and apply only explicit overrides before arming."""
+    if desired not in (None,'backstepping','pid'):
+        raise ValueError('未知车端控制器')
+    status=tracker.request('/status')
+    if status.get('active') and (desired or updates):
+        raise ValueError('控制器仍在跟踪')
+    current=controller_settings(status,tracker.car)
+    if desired and desired!=current['algorithm']:
+        if not re.fullmatch(r'Rcar[1-9]\d*',tracker.car) or not ip:
+            raise ValueError('车端没有可确认的服务地址')
+        n=tracker.car[4:]
+        prior='rcar%s-%s-controller.service'%(n,current['algorithm'])
+        target='rcar%s-%s-controller.service'%(n,desired)
+        command='systemctl cat {new} >/dev/null && sudo -n systemctl stop {old} && {{ sudo -n systemctl start {new} || {{ sudo -n systemctl start {old}; exit 1; }}; }}'.format(new=target,old=prior)
+        result=_ssh(ip,command,timeout=18)
+        if not result['ok']:
+            raise ValueError('车端控制器切换失败 '+result['err'])
+        current=_wait_controller(tracker,desired,{})
+    missing=set(updates)-set(current['values'])
+    if missing:
+        raise ValueError('部署版本不支持 '+', '.join(sorted(missing)))
+    changed={key:value for key,value in updates.items() if current['values'][key]!=value}
+    if changed:
+        if not ip or not current['source']:
+            raise ValueError('车端配置路径不可用')
+        prefix='. ~/ros2_ws/install/setup.sh && '
+        args=' '.join(_shq(v) for v in (CONTROLLER_WRITE,current['source'],current['algorithm'],json.dumps(changed)))
+        result=_ssh(ip,prefix+'python3 -c '+args,timeout=18)
+        if not result['ok']:
+            raise ValueError('车端拒绝配置 '+result['err'])
+        current=_wait_controller(tracker,current['algorithm'],changed)
+    return current
+
+
+def _wait_controller(tracker,algorithm,values):
+    deadline=time.monotonic()+6.
+    while time.monotonic()<deadline:
+        try:
+            current=controller_settings(tracker.request('/status'),tracker.car)
+            if current['algorithm']==algorithm and all(current['values'].get(key)==value for key,value in values.items()):
+                return current
+        except (ValueError,OSError):
+            pass
+        time.sleep(.2)
+    raise ValueError('车端未确认所申请的算法或参数')
 
 
 # ---------------------------------------------------------------- 下发到车端

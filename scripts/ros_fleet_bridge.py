@@ -31,8 +31,9 @@ from geometry_msgs.msg import Twist
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rosidl_runtime_py.utilities import get_message
+from vehicle_registry import BUILT_IN_CARS, CAR_ID, VRPN_PREFIX, default_pose, mocap_car_id, read_configuration
 
-CARS = ['Rcar1', 'Rcar2', 'Rcar3']
+CARS = BUILT_IN_CARS
 HTTP_PORT = int(os.environ.get('CARLADT_FLEET_PORT', '8790'))
 STALE_S = float(os.environ.get('CARLADT_FLEET_STALE', '2.0'))
 BATTERY_STALE_S = float(os.environ.get('CARLADT_BATTERY_STALE', '3.0'))
@@ -128,12 +129,16 @@ def _battery_of(msg, topic):
 class FleetBridge(Node):
     def __init__(self):
         super().__init__('carladt_fleet_bridge')
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.poses = {}      # car -> (x, y, yaw, t)
         self.batteries = {}  # car -> (percent, t)
         self.battery_global = None
         self.topics = {}     # topic -> type（供 /topics 诊断）
         self._subscribed = set()
+        self.registrations = {}
+        self.visible_cars = CARS
+        self.pose_subscriptions = {}
+        self.mocap_pose_topics = []
         # 键盘控制：每辆车一个 /RcarN/cmd_vel 发布器 + 心跳超时自动停车
         self.cmd_pubs = {}
         self.cmd_last = {}   # car -> (linear, angular, monotonic 时刻)
@@ -148,13 +153,13 @@ class FleetBridge(Node):
             if publisher is None:
                 publisher = self.create_publisher(Twist, '/%s/cmd_vel' % car, 10)
                 self.cmd_pubs[car] = publisher
-            self.cmd_last[car] = (float(linear), float(angular), time.monotonic())
-        message = Twist()
-        message.linear.x = float(linear)
-        message.angular.z = float(angular)
-        # 前轮转角（弧度）：与线速度无关，原地也能打方向，倒车不反向
-        message.linear.y = float(steer or 0.0)
-        publisher.publish(message)
+            message = Twist()
+            message.linear.x = float(linear)
+            message.angular.z = float(angular)
+            # 前轮转角与线速度无关，倒车时也保持方向。
+            message.linear.y = float(steer or 0.0)
+            self.cmd_last[car] = (message.linear.x, message.angular.z, message.linear.y, time.monotonic())
+            publisher.publish(message)
         return {'car': car, 'linear': message.linear.x, 'angular': message.angular.z,
                 'steer': message.linear.y}
 
@@ -162,11 +167,11 @@ class FleetBridge(Node):
         """超过 1 秒没有新的控制指令就发零速，避免网页断开后小车失控。"""
         now = time.monotonic()
         with self.lock:
-            stale = [car for car, (lin, ang, at) in self.cmd_last.items()
-                     if now - at > 1.0 and (abs(lin) > 1e-6 or abs(ang) > 1e-6)]
-        for car in stale:
-            self.publish_cmd(car, 0.0, 0.0, 0.0)
-            self.get_logger().warn('%s 控制指令超时，已自动停车' % car)
+            stale = [car for car, (lin, ang, steer, at) in self.cmd_last.items()
+                     if now - at > 1.0 and max(abs(lin), abs(ang), abs(steer)) > 1e-6]
+            for car in stale:
+                self.publish_cmd(car, 0.0, 0.0, 0.0)
+                self.get_logger().warn('%s 控制指令超时，已自动停车' % car)
 
     # ---------- 话题发现 ----------
     def _discover(self):
@@ -175,30 +180,66 @@ class FleetBridge(Node):
         except Exception as exc:  # noqa: BLE001 - 图查询失败不应终止桥
             self.get_logger().warn('话题查询失败：%s' % exc)
             return
-        for name, types in found:
-            if not types:
+        try:
+            config = read_configuration()
+        except (OSError, ValueError):
+            return
+        registrations = config['vehicles']
+        topics = {name: types[0] for name, types in found if types}
+        pose_topics = sorted(name for name, kind in topics.items()
+                             if name.startswith(VRPN_PREFIX) and kind in POSE_TYPES and self.count_publishers(name))
+        detected = [car for topic in pose_topics if (car := mocap_car_id(topic))]
+        cars = tuple(car for car in dict.fromkeys((*CARS, *registrations, *detected)) if car not in config['hidden'])
+        bindings = {}
+        for car in cars:
+            row = registrations.get(car)
+            preferred = row.get('pose_topic') if row is not None else default_pose(car)
+            if preferred in pose_topics:
+                bindings[car] = preferred
+            elif row is None:
+                legacy = next((name for name in pose_topics if mocap_car_id(name) == car), None)
+                if legacy:
+                    bindings[car] = legacy
+        with self.lock:
+            self.topics = topics
+            self.mocap_pose_topics = pose_topics
+            self.registrations = registrations
+            self.visible_cars = cars
+        for car, (topic, subscription) in list(self.pose_subscriptions.items()):
+            if bindings.get(car) != topic:
+                self.destroy_subscription(subscription)
+                self.pose_subscriptions.pop(car)
+                with self.lock:
+                    self.poses.pop(car, None)
+        for car, topic in bindings.items():
+            if car not in self.pose_subscriptions:
+                subscription = self._subscribe_pose(topic, topics[topic], car)
+                if subscription is not None:
+                    self.pose_subscriptions[car] = topic, subscription
+        namespaces = {car.lower(): car for car in cars}
+        for name, kind in topics.items():
+            if name in self._subscribed or not BATTERY_TOPIC_RE.search(name):
                 continue
-            kind = types[0]
-            self.topics[name] = kind
-            if name in self._subscribed:
+            if not BATTERY_TYPE_RE.search(kind) and kind not in NUMERIC_TYPES:
                 continue
-            car = next((c for c in CARS if c.lower() in name.lower()), None)
-            if kind in POSE_TYPES and car and 'pose' in name.lower():
-                self._subscribe_pose(name, kind, car)
-            elif (BATTERY_TYPE_RE.search(kind) or kind in NUMERIC_TYPES) and BATTERY_TOPIC_RE.search(name):
+            parts = name.split('/')
+            car = next((namespaces[part.lower()] for part in parts if part.lower() in namespaces), None)
+            if car or not any(CAR_ID.fullmatch(part) for part in parts):
                 self._subscribe_battery(name, kind, car)
 
-    def _create(self, topic, kind, callback):
+    def _create(self, topic, kind, callback, remember=True):
         try:
             msg_type = get_message(kind)
         except (ImportError, AttributeError) as exc:
             self.get_logger().warn('无法导入 %s：%s' % (kind, exc))
-            return False
+            return None
         # BEST_EFFORT 订阅可兼容 RELIABLE 发布者；动捕/VPN 类话题通常是 best effort
-        self.create_subscription(msg_type, topic, callback, qos_profile_sensor_data)
-        self._subscribed.add(topic)
+        subscription = self.create_subscription(msg_type, topic, callback, qos_profile_sensor_data)
+        if remember:
+            with self.lock:
+                self._subscribed.add(topic)
         self.get_logger().info('订阅 %s (%s)' % (topic, kind))
-        return True
+        return subscription
 
     def _subscribe_pose(self, topic, kind, car):
         def callback(msg, car=car):
@@ -207,8 +248,8 @@ class FleetBridge(Node):
                 return
             x, y, yaw = parsed
             with self.lock:
-                self.poses[car] = (x * MOCAP_SCALE, y * MOCAP_SCALE, yaw, time.time())
-        self._create(topic, kind, callback)
+                self.poses[car] = (x * MOCAP_SCALE, y * MOCAP_SCALE, yaw, time.time(), topic)
+        return self._create(topic, kind, callback, remember=False)
 
     def _subscribe_battery(self, topic, kind, car):
         def callback(msg, topic=topic, car=car):
@@ -237,8 +278,9 @@ class FleetBridge(Node):
             poses = dict(self.poses)
             batteries = dict(self.batteries)
             global_battery = self.battery_global
+            cars = self.visible_cars
         vehicles = {}
-        for car in CARS:
+        for car in cars:
             pose = poses.get(car)
             pose_fresh = pose is not None and now - pose[3] <= STALE_S
             own = batteries.get(car)
@@ -248,13 +290,13 @@ class FleetBridge(Node):
             battery = own if own_fresh else None
             # 未按车命名的全局话题（如 /voltage）只有在「只有一个发布者」时才可确定归属；
             # 多辆车同时发布同一个 /voltage 时无法区分来源，宁可不显示也不张冠李戴。
-            if battery is None and pose_fresh and global_battery is not None \
+            if car in CARS and battery is None and pose_fresh and global_battery is not None \
                     and now - global_battery[1] <= BATTERY_STALE_S \
                     and self._single_publisher(global_battery[2]):
                 battery = global_battery
             entry = {'online': online}
             if pose_fresh:
-                entry.update(x=pose[0], y=pose[1], yaw=pose[2], t=pose[3])
+                entry.update(x=pose[0], y=pose[1], yaw=pose[2], t=pose[3], pose_topic=pose[4])
             if battery is not None:
                 entry['battery'] = round(battery[0], 2)
             vehicles[car] = entry
@@ -262,7 +304,8 @@ class FleetBridge(Node):
 
     def topic_dump(self):
         with self.lock:
-            info = {'subscribed': sorted(self._subscribed), 'topics': dict(self.topics)}
+            info = {'subscribed': sorted(self._subscribed), 'topics': dict(self.topics),
+                    'mocap_pose_topics': list(self.mocap_pose_topics)}
             global_battery = self.battery_global
         if global_battery is not None:
             topic = global_battery[2]
@@ -301,7 +344,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send({'error': 'bad json'}, 400)
             return
         car = payload.get('car')
-        if car not in CARS:
+        if not BRIDGE or car not in BRIDGE.visible_cars:
             self._send({'error': 'unknown car'}, 400)
             return
         try:
@@ -311,7 +354,13 @@ class Handler(BaseHTTPRequestHandler):
         except (TypeError, ValueError):
             self._send({'error': 'bad value'}, 400)
             return
-        result = BRIDGE.publish_cmd(car, linear, angular, steer) if BRIDGE else {}
+        if not all(map(math.isfinite, (linear, angular, steer))) or abs(linear) > 1.0 or abs(angular) > 5.0 or abs(steer) > math.pi / 6 + 1e-6:
+            self._send({'error': 'command exceeds vehicle limits'}, 400)
+            return
+        if payload.get('require_driver') and not BRIDGE.count_subscribers(f'/{car}/cmd_vel'):
+            self._send({'error': 'chassis driver not ready'}, 409)
+            return
+        result = BRIDGE.publish_cmd(car, linear, angular, steer)
         self._send({'ok': True, **result})
 
     def do_GET(self):  # noqa: N802 - BaseHTTPRequestHandler 约定

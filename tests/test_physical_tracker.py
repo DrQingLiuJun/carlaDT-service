@@ -59,7 +59,9 @@ def test_controller_fault_stops_the_session_and_does_not_autorearm():
 
 def test_frozen_virtual_stream_expires_even_when_server_endpoint_responds():
     tracker=PhysicalTracker();tracker.enabled=True;tracker.target=dict(x=3.,y=.4,yaw=0.,speed=.1)
-    tracker.received=time.monotonic()-1.1
+    tracker.received=time.monotonic()-1.9
+    assert tracker.packet()['valid']
+    tracker.received=time.monotonic()-2.1
     assert not tracker.packet()['valid']
 
 
@@ -83,6 +85,7 @@ def test_no_local_mocap_rejects_start_before_any_virtual_vehicle_moves(tmp_path)
     from backend.app import create_app
     from backend.config import ConsoleConfig
     app=create_app(tmp_path);s=app.state.session;s.config=ConsoleConfig(mode='synchronized')
+    s.fleet.snapshot=Mock(return_value=dict(online=True, vehicles=[dict(id='Rcar1', online=True)]))
     s.physical_tracker.request=Mock(return_value=dict(car='Rcar1',pose_valid=False))
     s.bridge.call=Mock()
     response=TestClient(app).post('/api/command',json={'action':'start'})

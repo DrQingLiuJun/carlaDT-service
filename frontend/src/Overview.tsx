@@ -1,5 +1,5 @@
 import {useEffect,useRef,useState} from 'react';
-import {Activity,ArrowUpRight,Video,Waypoints,GitCompareArrows} from 'lucide-react';
+import {Plug,Activity,ArrowUpRight,Video,Waypoints,GitCompareArrows} from 'lucide-react';
 import {Bootstrap,State,Trace,Page} from './types';
 import {Panel,Pill,C,carName} from './components';
 import {MapView} from './MapView';
@@ -12,9 +12,10 @@ export function Camera({state,large=false,car='Rcar1',source}:{state:State;large
  const remote=source?source==='car':state.config.mode==='physical';
  const video=useRef<HTMLVideoElement>(null);const lastSeek=useRef(0);
  useEffect(()=>{const el=video.current;if(!el)return;if(Math.abs(el.currentTime-state.cursor)>.5&&Date.now()-lastSeek.current>300){el.currentTime=state.cursor;lastSeek.current=Date.now()}if(state.status==='running'&&state.source==='recorded'){el.playbackRate=state.rate;el.play().catch(()=>{})}else el.pause()},[state.cursor,state.status,state.rate,state.source]);
+ if(state.source==='live'&&remote)return <CarCamera key={car} car={car} large={large}/>;
  return <div className={'camera-view '+(large?'large-camera':'')}>
-   {state.source==='live'?(remote?<CarCamera car={car}/>:(state.snapshot.camera?<img src="/api/camera" alt="CARLA实时相机"/>:(<div className="camera-unavailable"><Video size={30}/><span>相机未启用</span><span>进入远程驾驶页面开启相机</span></div>))):<video ref={video} key={state.snapshot.run} src={`/api/video?camera=true&run=${state.snapshot.run}`} muted playsInline preload="auto" onLoadedMetadata={()=>{if(video.current)video.current.currentTime=state.cursor}}/>}
-   <div className="camera-tag"><span className={state.source==='live'?'live-dot':'record-dot'}/>{state.source==='live'?(remote?'车端实时相机':'CARLA 实时相机'):'历史实验录像'}</div>
+   {state.source==='live'?(state.snapshot.camera?<img src="/api/camera" alt="CARLA实时相机"/>:<div className="camera-unavailable"><Video size={30}/><span>相机未启用</span><span>进入远程驾驶页面开启相机</span></div>):<video ref={video} key={state.snapshot.run} src={`/api/video?camera=true&run=${state.snapshot.run}`} muted playsInline preload="auto" onLoadedMetadata={()=>{if(video.current)video.current.currentTime=state.cursor}}/>}
+   <div className="camera-tag"><span className={state.source==='live'?'live-dot':'record-dot'}/>{state.source==='live'?'CARLA 实时相机':'历史实验录像'}</div>
    <div className="camera-corner">{state.source==='live'?'RGB':state.snapshot.run?.replace('p4_','').replace('_final','').toUpperCase()}</div>
  </div>
 }
@@ -25,6 +26,15 @@ export function Timeline({t,summary,compact=false,windows}:{t:number;summary?:an
 }
 
 export default function Overview({boot,state,traces,summary,navigate}:{boot:Bootstrap;state:State;traces:Trace[];summary:any;navigate:(p:Page)=>void}){
+ const [connecting,setConnecting]=useState(false);
+ const [feedback,setFeedback]=useState('');
+ async function connectFleet(){
+  setConnecting(true);
+  setFeedback('');
+  try{setFeedback((await api('/fleet/connect',{})).message)}
+  catch(e){setFeedback(e instanceof Error?e.message:'连接失败')}
+  finally{setConnecting(false)}
+ }
  const s=state.snapshot;
  // 服务器资源每 3 秒单独拉一次，不依赖快照推送节奏
  const [res,setRes]=useState(state.resources);
@@ -34,12 +44,13 @@ export default function Overview({boot,state,traces,summary,navigate}:{boot:Boot
   return()=>{alive=false;clearInterval(timer)}} ,[]); // eslint-disable-line
  const r=res||state.resources;
  const decision=s.traffic_decision,decisionLabel=decision?({cruise:'车道巡航',accelerate:'加速通过',crossing:'正在通过',yield:'减速让行',waiting:'停车等待',blocked:'冲突区占用'}[decision.state]||'车道巡航'):'';
- const fleet=s.physical_fleet||[];const onlineCount=fleet.filter(v=>v.online).length;
+ const fleet=s.physical_fleet??state.fleet?.vehicles??[];const onlineCount=fleet.filter(v=>v.online).length;
  return <div className="overview-page page-fill">
+  {feedback&&<button type="button" role="status" onClick={()=>setFeedback('')} style={{position:'fixed',right:24,top:76,zIndex:1000,maxWidth:460,padding:'12px 16px',borderRadius:10,background:'#163456',color:'white',border:0,cursor:'pointer'}}>{feedback}　×</button>}
   <div className="overview-body fleet-dashboard">
    <div className="overview-main"><Panel className="map-panel" title="实时地图平面图" icon={<Waypoints size={17}/>} action={<>{decision&&<Pill tone={['yield','waiting','blocked'].includes(decision.state)?'orange':'green'}>Rcar1 · {decisionLabel}{decision.waiting_for?' · '+carName(decision.waiting_for):''}</Pill>}<span className="subtle">动捕坐标 · XY</span></>}><MapView map={boot.map} planningMap={boot.planning_map} snapshot={s} traces={traces} actors={boot.actors} coords={boot.coords} mode={state.config.mode}/></Panel></div>
    <div className="fleet-dashboard-side">
-    <Panel className="fleet-status-panel" title="车辆状态" icon={<GitCompareArrows size={20}/>} action={<Pill tone={onlineCount ? 'green' : undefined}>{onlineCount}/3 在线</Pill>}><FleetCards vehicles={fleet}/></Panel>
+    <Panel className="fleet-status-panel" title="车辆状态" icon={<GitCompareArrows size={20}/>} action={<><Pill tone={onlineCount ? 'green' : undefined}>{onlineCount}/{fleet.length} 在线</Pill><button type="button" className="text-button" disabled={connecting} onClick={connectFleet} title="检查在线车辆，恢复缺失的电量和动捕服务"><Plug size={16}/>{connecting?'连接中…':'连接'}</button></>}><FleetCards vehicles={fleet}/></Panel>
     <Panel className="fleet-host-panel" title="服务器资源" icon={<Activity size={18}/>}
       action={<button className="text-button" onClick={()=>navigate('resources')} title="打开服务器资源详情">
         d223 <ArrowUpRight size={15} aria-hidden="true"/>

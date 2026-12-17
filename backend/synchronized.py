@@ -1,32 +1,53 @@
-"""Align CARLA spawn poses to fresh, calibrated motion-capture poses."""
+"""Build and align CARLA scene actors from fresh motion-capture poses."""
 import math
 import time
 
-ACTOR_TO_RIGID_BODY={'ego':'Rcar1','obstacle-1':'Rcar2','obstacle-2':'Rcar3'}
+from scripts.vehicle_registry import CAR_ID
 
-"""Align CARLA spawn poses to fresh, calibrated motion-capture poses.
+ACTOR_TO_RIGID_BODY = {'ego': 'Rcar1', 'obstacle-1': 'Rcar2', 'obstacle-2': 'Rcar3', 'Rcar4': 'Rcar4'}
 
-只返回位姿可用的车辆；离线或位姿过期的车辆直接跳过，由调用方决定是否提示，
-这样 1 号车离线时仍可生成/启动 2、3 号车。
-"""
-def aligned_actor_specs(actors,fleet,now=None,keep_offline=False):
-    #keep_offline=False：离线车辆直接跳过（生成场景时用）
-    #keep_offline=True ：离线车辆沿用原有位姿保留（一般不再使用，导航不要求必须有 1 号车）
-    now=time.time() if now is None else now
-    vehicles={v['id']:v for v in fleet.get('vehicles',[])}
-    result=[]
-    for actor in actors:
-        body=ACTOR_TO_RIGID_BODY.get(actor['id'])
-        if body is None:raise ValueError('虚实同步没有该车辆的动捕对应关系：'+actor['id'])
-        pose=vehicles.get(body,{})
-        values=[pose.get(k) for k in ('x','y','yaw')]
-        stamp=pose.get('pose_timestamp')
-        if (not pose.get('pose_valid') or not pose.get('online') or not isinstance(stamp,(int,float))
-                or not 0<=now-stamp<=2.0 or any(isinstance(v,bool) or not isinstance(v,(int,float)) or not math.isfinite(v) for v in values)):
-            if keep_offline:result.append(dict(actor))
+
+def actor_for_car(car):
+    return {'Rcar1': 'ego', 'Rcar2': 'obstacle-1', 'Rcar3': 'obstacle-2'}.get(car, car) if CAR_ID.fullmatch(car) else None
+
+
+def fresh_poses(fleet, now):
+    poses = {}
+    for vehicle in fleet.get('vehicles', []):
+        if not vehicle.get('pose_valid'):
             continue
-        yaw=(math.degrees(values[2])+180)%360-180
-        result.append(dict(actor,x=values[0],y=values[1],yaw=yaw))
-    if not result:
+        stamp = vehicle.get('pose_timestamp')
+        x, y, yaw = (vehicle.get(key) for key in ('x', 'y', 'yaw'))
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (stamp, x, y, yaw)) or not 0 <= now - stamp <= 2.0:
+            continue
+        actor_id = actor_for_car(vehicle['id'])
+        if actor_id:
+            poses[actor_id] = dict(x=x, y=y, yaw=(math.degrees(yaw) + 180) % 360 - 180)
+    return poses
+
+
+def mocap_actor_drafts(actors, fleet, now=None):
+    poses = fresh_poses(fleet, time.time() if now is None else now)
+    existing = {actor['id'] for actor in actors}
+    ego = next((actor for actor in actors if actor['id'] == 'ego'), {})
+    blueprint = ego.get('blueprint', 'vehicle.tesla.model3')
+    for vehicle in fleet.get('vehicles', []):
+        if vehicle.get('registered') and (actor_id := actor_for_car(vehicle['id'])):
+            poses.setdefault(actor_id, {key: ego.get(key, 0.) for key in ('x', 'y', 'yaw')})
+    return [dict(id=actor_id, role='ego' if actor_id == 'ego' else 'obstacle', blueprint=blueprint, **pose, z=.5, goal_x=pose['x'], goal_y=pose['y'], goal_yaw=pose['yaw'], speed_kmh=0., behavior='route')
+            for actor_id, pose in poses.items() if actor_id not in existing]
+
+
+def aligned_actor_specs(actors, fleet, now=None, keep_offline=False, include_detected=False, require_pose=True):
+    now = time.time() if now is None else now
+    poses = fresh_poses(fleet, now)
+    full = [*actors, *mocap_actor_drafts(actors, fleet, now)] if include_detected else actors
+    result = []
+    for actor in full:
+        if actor['id'] in poses:
+            result.append({**actor, **poses[actor['id']]})
+        elif keep_offline:
+            result.append(dict(actor))
+    if not result and require_pose:
         raise ValueError('没有车辆具备实时动捕位姿，请检查动捕服务与 /vrpn_mocap/*/pose')
     return result

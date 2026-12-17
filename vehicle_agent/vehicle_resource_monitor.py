@@ -108,13 +108,15 @@ def serve(car, host, port, interval, gpu_path, collector):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--car', required=True, choices=['Rcar1', 'Rcar2', 'Rcar3'])
+    parser.add_argument('--car', required=True)
     parser.add_argument('--host', required=True)
     parser.add_argument('--collector', required=True)
     parser.add_argument('--port', type=int, default=8792)
     parser.add_argument('--interval', type=float, default=2.)
     parser.add_argument('--gpu-load-path', default='/sys/kernel/debug/gc/load')
     options = parser.parse_args()
+    if not re.fullmatch(r'Rcar[1-9][0-9]{0,3}', options.car):
+        parser.error('--car must be an Rcar number')
     if not 1 <= options.interval <= 60:
         parser.error('--interval must be 1–60 seconds')
     serve(options.car, options.host, options.port, options.interval,

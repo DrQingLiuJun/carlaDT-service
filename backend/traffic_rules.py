@@ -21,17 +21,48 @@ def inside_polygon(x,y,points):
     return inside
 
 
+_OVERLAP_GRID_CACHE={}
+
+
+def _overlap_grid(road_map):
+    gen=getattr(road_map,'generate_waypoints',None)
+    if gen is None:
+        return {}
+    key=(id(road_map),getattr(road_map,'name',''))
+    cached=_OVERLAP_GRID_CACHE.get(key)
+    if cached is not None:
+        return cached
+    cells={}
+    for wp in gen(1.5):
+        if str(wp.lane_type).split('.')[-1]!='Driving' or wp.lane_width<.5:
+            continue
+        p=wp.transform.location
+        wyaw=wp.transform.rotation.yaw
+        rad=math.radians(wyaw)
+        half_w=max(0.,wp.lane_width/2.)
+        cells.setdefault((math.floor(p.x/5.),math.floor(p.y/5.)),[]).append(
+            (p.x,p.y,wyaw,math.cos(rad),math.sin(rad),half_w,wp)
+        )
+    if len(_OVERLAP_GRID_CACHE)>=4:
+        _OVERLAP_GRID_CACHE.clear()
+    _OVERLAP_GRID_CACHE[key]=cells
+    return cells
+
+
 class LaneRules:
-    def __init__(self,road_map,base,settings,start,goal):
+    def __init__(self,road_map,base,settings,start,goal,unconstrained_left_edge=None):
         self.map,self.base,self.settings=road_map,base,settings
         self.start,self.goal=start,goal
+        self.unconstrained_left_edge=unconstrained_left_edge
         name=road_map.name.rsplit('/',1)[-1]
         self.bidirectional=settings.get('bidirectional_regions',[]) if name==settings.get('map_name') else []
         self.cache={}
+        self._overlap_cells=None
+
+    def is_bidirectional(self,x,y):
+        return (self.unconstrained_left_edge is not None and x<self.unconstrained_left_edge) or any(inside_polygon(x,y,polygon) for polygon in self.bidirectional)
 
     def reference(self,x,y):
-        if any(inside_polygon(x,y,polygon) for polygon in self.bidirectional):
-            return None
         key=round(x,2),round(y,2)
         if key in self.cache:
             return self.cache[key]
@@ -54,17 +85,52 @@ class LaneRules:
         self.cache[key]=result
         return result
 
+    def reference_for_heading(self,x,y,heading_deg):
+        """Disambiguate overlapping junction roads without relaxing single-road direction rules."""
+        ref=self.reference(x,y)
+        if ref is None or self.is_bidirectional(x,y):
+            return ref
+        tol=self.settings.get('lane_heading_tolerance_deg',100.)
+        if abs(angle(heading_deg-ref['yaw']))<=tol:
+            return ref
+        if self._overlap_cells is None:
+            self._overlap_cells=_overlap_grid(self.map)
+        if not self._overlap_cells:
+            return ref
+        ref_road=getattr(ref['waypoint'],'road_id',None)
+        cx,cy=math.floor(x/5.),math.floor(y/5.)
+        best=None
+        for dx in (-1,0,1):
+            for dy in (-1,0,1):
+                for px,py,wyaw,ch,sh,half_w,wp in self._overlap_cells.get((cx+dx,cy+dy),()):
+                    if getattr(wp,'road_id',None)==ref_road:
+                        continue
+                    diff=abs(angle(heading_deg-wyaw))
+                    if diff>tol:
+                        continue
+                    rx,ry=x-px,y-py
+                    along=abs(rx*ch+ry*sh)
+                    if along>1.8:
+                        continue
+                    lat=abs(-rx*sh+ry*ch)
+                    if lat>half_w+.15:
+                        continue
+                    score=(lat,diff)
+                    if best is None or score<best[0]:
+                        best=(score,dict(yaw=wyaw,lateral=lat,waypoint=wp))
+        return best[1] if best is not None else ref
+
     def endpoint_maneuver(self,x,y):
         radius=self.settings.get('endpoint_maneuver_radius',1.2)
         return any(math.hypot(x-pose[0],y-pose[1])<radius for pose in (self.start,self.goal))
 
     def allows_heading(self,x,y,yaw):
+        if self.is_bidirectional(x,y):
+            return True
         if self.endpoint_maneuver(x,y):
             return True
-        reference=self.reference(x,y)
+        reference=self.reference_for_heading(x,y,yaw)
         if reference is None:
-            if any(inside_polygon(x,y,polygon) for polygon in self.bidirectional):
-                return True
             return any(self.reference(*pose[:2]) is None and math.hypot(x-pose[0],y-pose[1])<=self.settings.get('endpoint_connector_radius',14.) for pose in (self.start,self.goal))
         return abs(angle(yaw-reference['yaw']))<=self.settings.get('lane_heading_tolerance_deg',100.)
 
@@ -92,22 +158,22 @@ class LaneRules:
             yaw=a[2]+angle(b[2]-a[2])/2.
             x=(a[0]+b[0])/2.+offset*math.cos(math.radians(yaw))
             y=(a[1]+b[1])/2.+offset*math.sin(math.radians(yaw))
-            reference=self.reference(x,y)
+            movement=math.degrees(math.atan2(b[1]-a[1],b[0]-a[0]))
+            reference=self.reference_for_heading(x,y,movement)
             if reference is None or self.endpoint_maneuver(x,y):
                 previous_reference=None
                 continue
-            movement=math.degrees(math.atan2(b[1]-a[1],b[0]-a[0]))
-            if abs(angle(movement-reference['yaw']))>self.settings.get('lane_heading_tolerance_deg',100.):
+            if not self.is_bidirectional(x,y) and abs(angle(movement-reference['yaw']))>self.settings.get('lane_heading_tolerance_deg',100.):
                 wrong+=ds
             off_center+=ds*min(4.,reference['lateral']**2)
-            if previous_reference:
+            if previous_reference and not self.is_bidirectional(x,y):
                 previous=previous_reference['waypoint']
                 current=reference['waypoint']
                 if previous.road_id==current.road_id and previous.lane_id!=current.lane_id:
                     changes+=1
                     if not self.transition_allowed(previous_reference,reference):
                         wrong+=ds
-            previous_reference=reference
+            previous_reference=None if self.is_bidirectional(x,y) else reference
         return dict(wrong_way_distance=wrong,centerline_cost=off_center,lane_changes=changes)
 
     def route_cost(self,rows,offset=0.):

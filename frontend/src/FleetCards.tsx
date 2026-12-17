@@ -1,7 +1,6 @@
 import {CarFront} from 'lucide-react';
 import type {FleetVehicle, State} from './types';
 
-const vehicleIds = ['Rcar1', 'Rcar2', 'Rcar3'];
 const formatValue = (value: number | null | undefined) =>
     value == null || !Number.isFinite(value) ? '—' : value.toFixed(2);
 const asPercent = (value: number | null | undefined) =>
@@ -37,7 +36,7 @@ function VehicleCard({vehicle}: {vehicle: FleetVehicle}) {
     return <article className={'fleet-card' + (vehicle.online ? '' : ' is-offline')}
         aria-label={vehicle.label + ' 状态卡片'} data-car-id={vehicle.id}>
         <header className="fleet-card-header">
-            <h3><CarFront size={18} aria-hidden="true"/>{vehicle.label}</h3>
+            <h3><CarFront size={18} aria-hidden="true"/><span title={vehicle.label}>{vehicle.label}</span></h3>
             <span className="fleet-ip">{vehicle.host || '—'}</span>
             <span className={'fleet-battery' + (battery != null && battery <= 20 ? ' is-low' : '')}>
                 电量 <strong>{battery == null ? '—' : Math.round(battery) + '%'}</strong>
@@ -62,10 +61,10 @@ function VehicleCard({vehicle}: {vehicle: FleetVehicle}) {
 }
 
 export function FleetCards({vehicles}: {vehicles: FleetVehicle[]}) {
-    return <div className="fleet-cards">{vehicleIds.map(id =>
-        <VehicleCard key={id} vehicle={vehicles.find(vehicle => vehicle.id === id) ??
-            {id, label: id, online: false, battery: null, x: null, y: null, yaw: null, v: null}}/>
-    )}</div>;
+    const sorted = [...vehicles].sort((a, b) => a.id.localeCompare(b.id, undefined, {numeric:true}));
+    return <div className="fleet-cards" aria-label="车辆状态列表" tabIndex={0}>
+        {sorted.map(vehicle => <VehicleCard key={vehicle.id} vehicle={vehicle}/>)}
+    </div>;
 }
 
 export function ServerResources({resources}: {resources: State['resources']}) {

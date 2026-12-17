@@ -11,7 +11,7 @@ def target_speed_m_s(car, config, actors):
     if car == 'Rcar1':
         speed = config['speed_kmh']
     else:
-        actor_id = {'Rcar2': 'obstacle-1', 'Rcar3': 'obstacle-2'}[car]
+        actor_id = {'Rcar2': 'obstacle-1', 'Rcar3': 'obstacle-2', 'Rcar4': 'Rcar4'}[car]
         actor = next((item for item in actors if item['id'] == actor_id), None)
         if actor is None or actor.get('behavior') == 'stationary':
             return 0.0

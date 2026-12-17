@@ -1,0 +1,56 @@
+.scene-page .scene-grid .scene-vehicle-inspector{gap:8px;padding:12px;overflow:hidden}
+.scene-vehicle-inspector>:not(.scene-targets){flex:none}
+.scene-vehicle-inspector input,.scene-vehicle-inspector select{min-height:32px;padding-block:4px}
+.scene-targets{flex:1;min-height:0;display:flex;flex-direction:column;gap:7px;padding-top:9px;border-top:1px solid var(--line)}
+.scene-targets>:not(.scene-target-list){flex:none}
+.scene-target-heading h3{font-size:14px;font-weight:600}
+.scene-target-count{margin-left:auto;color:#acbdd3;font-size:12px;font-variant-numeric:tabular-nums}
+.scene-target-actions{display:flex;align-items:center;gap:6px}
+.scene-target-actions>button:first-child{justify-content:flex-start;flex:1;min-width:0;white-space:normal}
+.scene-vehicle-inspector button[aria-pressed=true]:not(.scene-target-entry){background:#26476b;border-color:#608bbc;color:#e3f1ff}
+.scene-target-list{display:flex;flex-direction:column;gap:4px;min-height:0;overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:#587399 #151f2d;padding:2px 3px;margin:0;list-style:none}
+.scene-target-row{display:grid;grid-template-columns:minmax(0,1fr) 32px;gap:4px;align-items:center;flex:none;min-height:43px;border:1px solid #303f55;border-radius:6px;background:#141e2c;padding-right:3px}
+.scene-target-row.is-selected{border-color:#7099cb;background:#213953;box-shadow:inset 3px 0 #9cc8fa}
+.scene-target-entry{width:100%;min-width:0;min-height:42px;justify-content:flex-start;text-align:left;padding:4px 7px;background:transparent;border-color:transparent}
+.scene-target-entry>svg{color:#93c6f7}
+.scene-target-entry>span{display:grid;gap:1px;min-width:0;white-space:normal}
+.scene-target-entry strong{font-size:13px;line-height:1.25}
+.scene-target-entry small{color:#abc0d8;font-size:12px;line-height:1.25;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.scene-target-delete{width:32px;min-height:32px;color:#bbc9da}
+.scene-target-delete:hover{color:#ffbcc2;background:#4b2c39}
+.scene-target-list button:focus-visible{outline-offset:-2px}
+.scene-targets>p{color:#aabbd2;padding:6px 2px}
+@media (max-height:690px){.scene-page .scene-grid .scene-vehicle-inspector{overflow:auto}.scene-target-list{min-height:min(85px,18vh)}.scene-targets{min-height:auto}}
+@media (max-width:1099px){
+ body:has(.scene-page){min-width:0}
+ .app-shell.without-controls:has(.scene-page){height:auto;min-height:100dvh;grid-template-rows:auto minmax(0,1fr) auto}
+ .app-shell:has(.scene-page) :is(.topbar,.controlbar){flex-wrap:wrap;gap:8px;padding:8px 12px}
+ .app-shell:has(.scene-page) :is(.topbar nav,.topbar-right,.controlbar-actions){flex-wrap:wrap;min-width:0;margin-left:0}
+ .app-shell:has(.scene-page) main{padding:10px 12px;overflow:visible}
+ .scene-page .scene-grid{grid-template-columns:minmax(0,1fr) minmax(265px,36%);grid-template-rows:auto minmax(530px,auto)}
+ .scene-grid>.panel:first-child{grid-column:1/-1}
+ .scene-page .scene-order-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));max-height:160px;overflow:auto;flex:auto}
+ .scene-page :is(.page-title,.page-title-actions){flex-wrap:wrap;gap:6px}
+ .scene-page .scene-target-list{max-height:235px}
+}
+@media (max-width:650px){
+ .app-shell:has(.scene-page) .topbar nav{flex-basis:100%;order:1;justify-content:flex-start}
+ .app-shell:has(.scene-page) .topbar nav button{min-height:32px;padding-inline:7px;letter-spacing:0}
+ .app-shell:has(.scene-page) .topbar-right{margin-left:auto}
+ .app-shell:has(.scene-page) .statusbar{padding:5px 12px;gap:4px 10px;flex-wrap:wrap}
+ .scene-page .scene-toolbar{padding:7px;gap:5px}
+ .scene-page .scene-toolbar>label{flex:1 1 175px;min-width:0}
+ .scene-page .scene-grid{grid-template-columns:minmax(0,1fr);grid-template-rows:auto 400px auto}
+ .scene-page .scene-order-list{grid-template-columns:repeat(2,minmax(0,1fr));max-height:172px}
+ .scene-page .scene-toolbar .scene-map-tabs{margin-left:0}
+ .scene-target-row{grid-template-columns:minmax(0,1fr) 44px}
+ .scene-target-row button{min-height:44px}
+ .scene-target-delete{width:44px}
+ .scene-page .map-view .map-caption{max-width:calc(100% - 28px);flex-wrap:wrap;gap:4px}
+ .scene-page .map-tools{top:58px;right:12px}
+ .scene-page .map-legend{flex-wrap:wrap;gap:5px 8px}
+ .scene-page .map-coordinates{display:none!important}
+ .scene-page .map-hint{bottom:90px!important}
+ .scene-page .map-scale{bottom:108px!important}
+}
+@media (prefers-reduced-motion:reduce){.scene-targets button{transition:none}}

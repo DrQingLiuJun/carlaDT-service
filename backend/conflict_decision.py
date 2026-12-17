@@ -161,6 +161,28 @@ class ConflictDecision:
                 break
         return elapsed
 
+    def refresh_ego_trajectory(self, rows, ignore_keys=(), start_index=0, splice=None):
+        """Refresh ego's trajectory and recompute lateral conflict zones after online replanning."""
+        if 'ego' not in self.trajectories or not rows:
+            return
+        own = self.trajectories['ego']
+        old_stations=own['stations']
+        own['rows'] = rows
+        own['stations'] = stations(rows)
+        if splice is not None:
+            old_anchor,new_anchor=splice
+            before,after=old_stations[old_anchor],own['stations'][new_anchor]
+            for hold in self.terminal_holds.values():
+                if not hold['released']:
+                    hold['release_station']=after+max(0.,hold['release_station']-before)
+        own['indices'] = sampled_indices(rows, own['stations'])
+        self.progress['ego'] = min(max(0,start_index),len(rows)-1)
+        ignore = set(ignore_keys or ())
+        self.zones = []
+        for other in self.trajectories:
+            if other != 'ego' and other not in ignore:
+                self.zones.extend(self.conflicts(other))
+
     def reservation_limit(self,key,poses):
         hold=self.terminal_holds.get(key)
         if hold is None or hold['released'] or key not in poses or 'ego' not in poses:
@@ -194,6 +216,20 @@ class ConflictDecision:
             other_speed=max(poses[key]['v'],other.get('cruise',0.)*1.1,.05)
             other_enter=max(0.,(zone['other_entry']-other_s)/other_speed-self.settings.get('arrival_uncertainty',.35))
             hold_limit=self.reservation_limit(key,poses)
+            hold=self.terminal_holds.get(key)
+            held=hold_limit==0. and poses[key]['v']<.10 and other_s<=hold['stop_station']+.25
+            if held:
+                margin=max(.2,self.settings.get('clearance',.8)/2.+.025)
+                seen=poses[key]
+                parked=rectangle((seen['x'],seen['y'],math.degrees(seen.get('yaw',math.radians(other['rows'][self.progress[key]][2])))),other['length'],other['width'],margin)
+                own=self.trajectories['ego']
+                hit=next((own['stations'][i] for i in own['indices'] if s-.35<=own['stations'][i]<=zone['ego_exit']+.35 and overlap(rectangle(own['rows'][i],own['length'],own['width'],margin),parked)),None)
+                if hit is None:
+                    continue
+                gate=max(0.,hit-self.settings.get('stop_buffer',.8)-.35)
+                cap=3.6*math.sqrt(2.*max(.1,self.settings.get('deceleration',.9))*max(0.,gate-s-.2))
+                decisions.append(dict(state='blocked' if cap==0. else 'yield',waiting_for=key,reason='静止车辆车身占用当前路线',speed=min(target,cap),stop_station=gate,ego_clearance_eta=None,other_arrival_eta=None))
+                continue
             stopping_distance=poses[key]['v']**2/(2.*max(.1,self.settings.get('deceleration',.9)))+.3
             reserved=hold_limit is not None and other_s+stopping_distance<zone['other_entry']
             if reserved:
@@ -213,6 +249,14 @@ class ConflictDecision:
                 zone['committed']=False
                 deceleration=max(.1,self.settings.get('deceleration',.9))
                 cap=0. if remaining<=.2 else 3.6*math.sqrt(2.*deceleration*max(0.,remaining-.08))
+                # Rolling yield pacing: when the conflicting vehicle is actively moving through the
+                # turn and approaching exit, pace smoothly toward the gate rather than prematurely
+                # stalling, while never exceeding the safe stopping envelope before the gate.
+                if not stationary and remaining > 0.45 and poses[key]['v'] > 0.25 and other_s > zone['other_entry'] - 3.5:
+                    other_exit_eta = max(0.05, (zone['other_exit'] + 0.2 - other_s) / max(poses[key]['v'], other.get('cruise', 0.) * 0.85, 0.2))
+                    pace_kmh = 3.6 * max(0.0, (remaining - 0.15) / (other_exit_eta + 0.25))
+                    brake_env = 3.6 * math.sqrt(2. * max(1.6, deceleration) * max(0., remaining - 0.08))
+                    cap = min(brake_env, max(cap, min(target, pace_kmh)))
                 phase='blocked' if stationary else 'waiting' if remaining<.2 else 'yield'
                 decisions.append(dict(state=phase,waiting_for=key,reason='侧向车占用或无法提前清空冲突区',speed=min(target,cap),stop_station=gate,ego_clearance_eta=exit_time,other_arrival_eta=None if reserved else other_enter))
         if decisions:

@@ -4,6 +4,8 @@ from bisect import bisect_left, bisect_right
 import heapq
 import itertools
 import time
+try:from backend.planning_cancel import check_cancelled
+except ModuleNotFoundError:from planning_cancel import check_cancelled
 import os
 import math
 
@@ -39,6 +41,7 @@ def _forward_route(start, goal, step=0.75, blocked=frozenset()):
     costs = {start_key: 0.0}
     queue = [(abs(target - _point(start)), next(serial), 0.0, start_key)]
     while queue:
+        check_cancelled()
         _, _, cost, current = heapq.heappop(queue)
         if cost != costs[current]:
             continue
@@ -105,6 +108,7 @@ def plan(start_wp, goal_wp, start, goal, wheelbase, max_steer, width=0.0, vehicl
     first_error = None
     deadline = time.monotonic() + float(os.environ.get('CARLADT_PLAN_BUDGET', '1.5'))
     while pending and len(seen) < int(os.environ.get('CARLADT_PLAN_TRIES', '6')) and len(routes) < 5:
+        check_cancelled()
         if time.monotonic() > deadline:
             break
         blocked = pending.pop(0)

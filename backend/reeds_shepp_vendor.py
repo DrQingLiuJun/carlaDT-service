@@ -45,6 +45,8 @@ def set_path(paths, lengths, ctypes, step_size):
 
     paths.append(path)
     return paths
+
+
 def polar(x, y):
     r = math.hypot(x, y)
     theta = math.atan2(y, x)

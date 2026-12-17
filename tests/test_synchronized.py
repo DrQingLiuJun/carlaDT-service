@@ -1,3 +1,4 @@
+import json
 import math
 import time
 from unittest.mock import Mock
@@ -7,7 +8,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.config import ConsoleConfig
-from backend.synchronized import aligned_actor_specs
+from backend.synchronized import aligned_actor_specs, mocap_actor_drafts
 
 
 def fixtures(now=None):
@@ -34,13 +35,13 @@ def test_spawn_mapping_uses_mocap_and_keeps_goals_and_source_config():
 
 
 @pytest.mark.parametrize('bad',[
-    {'pose_valid':False},{'online':False},{'pose_timestamp':97.9},{'pose_timestamp':101.},
+    {'pose_valid':False},{'pose_timestamp':97.9},{'pose_timestamp':101.},
     {'x':None},{'y':float('nan')},{'yaw':True}
 ])
 def test_all_mocap_data_is_validated_before_spawning(bad):
     actors,fleet=fixtures(100.)
     fleet['vehicles'][2].update(bad)
-    with pytest.raises(ValueError,match='Rcar3'):aligned_actor_specs(actors,fleet,now=100.)
+    assert [a['id'] for a in aligned_actor_specs(actors,fleet,now=100.)]==['ego','obstacle-1']
     assert actors[0]['x']==99.
 
 
@@ -57,20 +58,80 @@ def test_config_switch_rebuilds_before_publishing_synchronized_mode(tmp_path):
         assert kwargs['config']['mode']=='synchronized'
         assert kwargs['actors'][0]['x']==-10.
         assert session.config.mode=='synchronized'
-        assert session.actors[2]['yaw']==pytest.approx(70.)
+        assert session.actors == kwargs['actors']
+        assert session.actors[2]['yaw'] == pytest.approx(70.)
+        assert json.loads((tmp_path/'scene.json').read_text()) == session.actors
+
+
+def test_physical_mode_updates_starts_without_rebuilding_carla(tmp_path):
+    from backend.app import create_app
+    app = create_app(tmp_path)
+    session = app.state.session
+    session.actors, fleet = fixtures()
+    authored = [dict(actor) for actor in session.actors]
+    fleet['vehicles'][1]['pose_timestamp'] -= 5.
+    session.fleet.snapshot = Mock(return_value=fleet)
+    session.bridge.call = Mock()
+    response = TestClient(app).post('/api/config', json={'mode': 'physical'})
+    assert response.status_code == 200, response.text
+    assert session.config.mode == 'physical'
+    assert session.actors[0]['x'] == -10.
+    assert session.actors[0]['yaw'] == pytest.approx(30.)
+    assert session.actors[0]['goal_x'] == authored[0]['goal_x']
+    assert session.actors[1] == authored[1]
+    assert json.loads((tmp_path/'scene.json').read_text()) == session.actors
+    session.bridge.call.assert_not_called()
+
+
+def test_sync_spawn_all_saves_the_same_starts_used_for_spawning(tmp_path):
+    from backend.app import create_app
+    app = create_app(tmp_path)
+    session = app.state.session
+    actors, fleet = fixtures()
+    fleet['vehicles'][1]['pose_valid'] = False
+    session.config = ConsoleConfig(mode='synchronized')
+    session.connection['connected'] = True
+    session.fleet.snapshot = Mock(return_value=fleet)
+    session.bridge.call = Mock(return_value={'status': 'ready'})
+    actors[0].update(goal_x=32., goal_y=-4., goal_yaw=17., speed_kmh=4.)
+    response = TestClient(app).post('/api/actors/spawn-all', json=actors)
+    assert response.status_code == 200, response.text
+    spawned = session.bridge.call.call_args.kwargs['actors']
+    assert [actor['id'] for actor in spawned] == ['ego', 'obstacle-2']
+    assert spawned[0]['x'] == -10.
+    assert session.actors == [spawned[0], {**actors[1], 'start_delay_s': 0.0, 'goals': [dict(id='target-1', x=20., y=10., yaw=12.)]}, spawned[1]]
+    assert (spawned[0]['goal_x'], spawned[0]['goal_y'], spawned[0]['goal_yaw'], spawned[0]['speed_kmh']) == (32., -4., 17., 4.)
+    assert json.loads((tmp_path/'scene.json').read_text()) == session.actors
 
 
 def test_missing_pose_leaves_existing_config_and_actors_untouched(tmp_path):
     from backend.app import create_app
     app=create_app(tmp_path);session=app.state.session;actors,fleet=fixtures()
-    fleet['vehicles'][1]['pose_valid']=False;session.actors=actors;session.connection['connected']=True
+    for vehicle in fleet['vehicles']:vehicle['pose_valid']=False
+    session.actors=actors;session.connection['connected']=True
     session.bridge.call=Mock();session.fleet.snapshot=Mock(return_value=fleet)
     with TestClient(app) as client:
         response=client.post('/api/config',json={'mode':'synchronized'})
         assert response.status_code==409
-        assert 'Rcar2' in response.text
+        assert '实时动捕位姿' in response.text
         assert session.config.mode=='virtual' and session.actors==actors
         session.bridge.call.assert_not_called()
+
+
+def test_new_mocap_vehicles_get_editable_scene_actors():
+    actors, fleet = fixtures(100.)
+    base = dict(fleet['vehicles'][0], online=False)
+    fleet['vehicles'] += [dict(base, id='Rcar4'), dict(base, id='Rcar5', x=70.), dict(id='Rcar6', registered=True)]
+    drafts = mocap_actor_drafts(actors, fleet, now=100.)
+    assert [row['id'] for row in drafts] == ['Rcar4', 'Rcar5', 'Rcar6']
+    assert all(row['speed_kmh'] == 0 for row in drafts)
+    edit = dict(drafts[0], blueprint='vehicle.audi.tt', x=333., goal_x=123., speed_kmh=2.)
+    generated = aligned_actor_specs([*actors, edit], fleet, now=100., include_detected=True)
+    assert [row['id'] for row in generated[-2:]] == ['Rcar4', 'Rcar5']
+    assert generated[-2]['x'] == base['x']
+    assert generated[-2]['goal_x'] == 123.
+    assert generated[-2]['blueprint'] == 'vehicle.audi.tt'
+    assert generated[-2]['speed_kmh'] == 2.
 
 
 def test_synchronized_snapshot_keeps_virtual_and_live_physical(tmp_path):

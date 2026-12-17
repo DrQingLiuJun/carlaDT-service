@@ -2,7 +2,7 @@
 import os
 from pathlib import Path
 from typing import Literal
-from pydantic import BaseModel, Field, ConfigDict, field_validator
+from pydantic import BaseModel, Field, ConfigDict, field_validator, model_validator
 from .speed_limits import MAX_MAP_SPEED_KMH
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,6 +35,14 @@ class ConsoleConfig(BaseModel):
         return value
 
 
+class TargetPose(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    id: str = Field(min_length=1, max_length=64)
+    x: float = Field(ge=-100000, le=100000)
+    y: float = Field(ge=-100000, le=100000)
+    yaw: float = Field(default=90, ge=-360, le=360)
+
+
 class ActorConfig(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str = Field(max_length=60)
@@ -44,11 +52,36 @@ class ActorConfig(BaseModel):
     y: float = Field(ge=-100000, le=100000)
     z: float = Field(default=.5, ge=-1000, le=10000)
     yaw: float = Field(default=90, ge=-360, le=360)
+    goals: list[TargetPose] = Field(default_factory=list, max_length=100)
     goal_x: float = Field(default=-1.75, ge=-100000, le=100000)
     goal_yaw: float = Field(default=90, ge=-360, le=360)
     goal_y: float = Field(default=15., ge=-100000, le=100000)
     speed_kmh: float = Field(default=6., ge=0, le=MAX_MAP_SPEED_KMH)
+    start_delay_s: float = Field(default=0., ge=0, le=300)
     behavior: Literal['route', 'constant', 'stationary'] = 'route'
+
+    @model_validator(mode='before')
+    @classmethod
+    def migrate_legacy_goal(cls, values):
+        if not isinstance(values, dict):
+            return values
+        values = dict(values)
+        goals = values.get('goals')
+        if 'goals' not in values:
+            goals = [dict(id='target-1', x=values.get('goal_x', -1.75), y=values.get('goal_y', 15.), yaw=values.get('goal_yaw', 90))]
+        values['goals'] = goals
+        return values
+
+    @model_validator(mode='after')
+    def sync_legacy_goal(self):
+        if len({goal.id for goal in self.goals}) != len(self.goals):
+            raise ValueError('目标点 ID 不可重复')
+        if self.goals:
+            goal = self.goals[-1]
+            self.goal_x, self.goal_y, self.goal_yaw = goal.x, goal.y, goal.yaw
+        else:
+            self.goal_x, self.goal_y, self.goal_yaw = self.x, self.y, self.yaw
+        return self
 
 
 DEFAULT_ACTORS = [

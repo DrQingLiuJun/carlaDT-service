@@ -1,6 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
 import {Plus,Minus,Expand,Minimize,LocateFixed,Layers,MousePointer2,Move,Flag,MapPin,Map as MapIcon} from 'lucide-react';
-import {RoadMap,Snapshot,Trace,ActorConfig,PlanningMap,ObstacleEditor,Coords} from './types';
+import {RoadMap,Snapshot,Trace,ActorConfig,PlanningMap,ObstacleEditor,Coords,targetPoses} from './types';
 import {C,carName} from './components';
 import {hautBasemap,visualBounds} from './visualBasemap';
 import {PlanningOverlay} from './PlanningOverlay';
@@ -14,7 +14,7 @@ const physicalOutline = [
     [-.5,.37246],[-.49859,-.5],[.43829,-.5],[.5,-.13726],
     [.5,.13725],[.43752,.49848],[-.4964,.5],[-.5,.49454],
 ];
-export function MapView({map,snapshot,traces,actors=[],onPick,pick=null,compact=false,pickYaw=90,selectedActorId='ego',coords,mode='virtual',planningMap,obstacleEditor}:{map:RoadMap;snapshot:Snapshot;traces:Trace[];actors?:ActorConfig[];onPick?:(x:number,y:number,yaw:number)=>void;pickYaw?:number;selectedActorId?:string;pick?:string|null;compact?:boolean;coords?:Coords;mode?:string;planningMap?:PlanningMap;obstacleEditor?:ObstacleEditor}){
+export function MapView({map,snapshot,traces,actors=[],onPick,pick=null,compact=false,pickYaw=90,selectedActorId='ego',selectedTargetId,coords,mode='virtual',planningMap,obstacleEditor}:{map:RoadMap;snapshot:Snapshot;traces:Trace[];actors?:ActorConfig[];onPick?:(x:number,y:number,yaw:number)=>void;pickYaw?:number;selectedActorId?:string;selectedTargetId?:string;pick?:string|null;compact?:boolean;coords?:Coords;mode?:string;planningMap?:PlanningMap;obstacleEditor?:ObstacleEditor}){
  const bounds=visualBounds(map.name)||map.bbox;const visual=map.name==='HAUT_Map';
  const root=useRef<HTMLDivElement>(null),svg=useRef<SVGSVGElement>(null);const [size,setSize]=useState({w:0,h:0});
  const [view,setView]=useState<View>({x:-3,y:-67,scale:3});const [full,setFull]=useState(false),[layers,setLayers]=useState(true);const drag=useRef<{x:number;y:number;view:View}|null>(null);const [mouse,setMouse]=useState({x:0,y:0});
@@ -30,19 +30,35 @@ export function MapView({map,snapshot,traces,actors=[],onPick,pick=null,compact=
  // 所有地图文字先收集，最后统一做碰撞检测再摆位，避免互相遮挡
  const labelQueue:{ax:number;ay:number;text:string;color:string;bold?:boolean}[]=[];
  // 车辆离线时，其起终点不再显示（虚实同步/物理模式下才有意义）
- const ACTOR_BODY:Record<string,string>={'ego':'Rcar1','obstacle-1':'Rcar2','obstacle-2':'Rcar3'};
- const actorOffline=(id:string)=>{if(mode==='virtual')return false;const body=ACTOR_BODY[id];const v=(snapshot.physical_fleet||[]).find(x=>x.id===body);return !!v&&!v.online};
- function goalMarker(a:ActorConfig){
-  const plan=snapshot.planned_goals?.[a.id],requested=[a.goal_x,a.goal_y,a.goal_yaw];
-  const matches=plan&&requested.every((v,i)=>Math.abs(v-plan.requested[i])<1e-5),pose=matches?plan.actual:requested;
-  const shifted=matches&&(Math.hypot(pose[0]-a.goal_x,pose[1]-a.goal_y)>1e-5||Math.abs(((pose[2]-a.goal_yaw+540)%360)-180)>.5);
-  return {x:pose[0],y:pose[1],yaw:pose[2],label:shifted?'终点（已调整）':'终点'};
+ const actorOffline=(id:string)=>{if(mode==='virtual')return false;const v=(snapshot.physical_fleet||[]).find(x=>x.id===carName(id));return !!v&&!v.online&&!v.pose_valid};
+ function targetMarkers(a:ActorConfig){
+  const plan=snapshot.planned_goals?.[a.id];
+  return targetPoses(a).map((point,index,points)=>{
+   const requested=[point.x,point.y,point.yaw], selected=a.id===selectedActorId&&point.id===selectedTargetId;
+   const matches=index===points.length-1&&plan&&requested.every((v,i)=>Math.abs(v-plan.requested[i])<1e-5);
+   const pose=matches&&!selected?plan.actual:requested;
+   const shifted=Math.hypot(pose[0]-point.x,pose[1]-point.y)>1e-5||Math.abs(((pose[2]-point.yaw+540)%360)-180)>.5;
+   return {key:'target:'+point.id,x:pose[0],y:pose[1],yaw:pose[2],label:`目标点 ${index+1}`,selected,shifted,target:true};
+  });
  }
  function startMarker(a:ActorConfig){
   const plan=snapshot.planned_starts?.[a.id],requested=[a.x,a.y,a.yaw];
   const matches=plan&&requested.every((v,i)=>Math.abs(v-plan.requested[i])<.02),pose=matches?plan.actual:requested;
   const shifted=matches&&Math.hypot(pose[0]-a.x,pose[1]-a.y)>1e-5;
-  return {x:pose[0],y:pose[1],yaw:pose[2],label:shifted?'起点（已内移）':'起点'};
+  return {key:'start',x:pose[0],y:pose[1],yaw:pose[2],label:shifted?'起点（已内移）':'起点',selected:false,shifted:false,target:false};
+ }
+ function renderPoses(a:ActorConfig){
+  const markers=[startMarker(a),...targetMarkers(a)].sort((a,b)=>Number(a.selected)-Number(b.selected));
+  return <g key={a.id}>{markers.map(q=>{
+   const p=screen(q.x,q.y),len=Math.max(19,Math.min(50,3*view.scale));
+   if(p.x<0||p.x>size.w||p.y<0||p.y>size.h)return null;
+   const name=carName(a.id)+' '+q.label, color=q.selected?'#a8d9ff':C.reference;
+   if((q.target&&onPick)||a.id===selectedActorId||view.scale>14)labelQueue.push({ax:p.x+8,ay:p.y-10,text:name,color,bold:q.selected});
+   return <g key={q.key} data-target-marker={q.target?name:undefined} data-selected={q.target?q.selected:undefined} opacity={a.id===selectedActorId?1:.72} transform={`translate(${p.x} ${p.y}) rotate(${q.yaw})`}>
+    <title>{name}{q.shifted?'（已调整）':''}</title>{q.selected&&<circle r="8" fill="none" stroke={color} strokeWidth="1.5"/>}
+    <circle r={q.selected?5:4} fill={color}/><path d={`M0 0H${len}M${len-7} -5L${len} 0 ${len-7} 5`} fill="none" stroke={color} strokeWidth={q.selected?2.5:2}/>
+   </g>;
+  })}</g>;
  }
  function renderLabels(list:typeof labelQueue){
   const boxes:{x:number;y:number;w:number;h:number}[]=[];
@@ -158,7 +174,7 @@ export function MapView({map,snapshot,traces,actors=[],onPick,pick=null,compact=
 {hasPerCar
  ?Object.entries(pTrails).map(([k,pts])=><path key={'p'+k} d={path(pts,0.6)} fill="none" stroke={C.physical} strokeWidth="2" strokeDasharray="5 4"/>)
  :<path d={path(trail.map(p=>[p.px,p.py]),0.6)} fill="none" stroke={C.physical} strokeWidth="2" strokeDasharray="5 4"/>}
-   {mode!=='physical'&&actors.filter(a=>!actorOffline(a.id)).map(a=><g key={a.id}>{[startMarker(a),goalMarker(a)].filter(q=>q.x>=map.bbox[0]&&q.x<=map.bbox[2]&&q.y>=map.bbox[1]&&q.y<=map.bbox[3]).map(q=>{const p=screen(q.x,q.y),angle=q.yaw*Math.PI/180,len=Math.max(24,3*view.scale);return <g key={q.label} opacity={a.role==='ego'?1:.5}><g transform={`translate(${p.x} ${p.y}) rotate(${q.yaw})`}><circle r="4" fill={C.reference}/><path d={`M0 0H${len}M${len-7} -5L${len} 0 ${len-7} 5`} fill="none" stroke={C.reference} strokeWidth="2"/></g>{(a.id===selectedActorId||view.scale>14)&&(()=>{labelQueue.push({ax:p.x+8,ay:p.y-10,text:carName(a.id)+' '+q.label,color:C.reference});return null})()}</g>})}</g>)}
+   {(onPick||mode!=='physical')&&actors.filter(a=>onPick||!actorOffline(a.id)).map(renderPoses)}
    </>}
    {posePreview&&(()=>{const a=screen(posePreview.x,posePreview.y),b=screen(posePreview.ex,posePreview.ey),angle=Math.atan2(b.y-a.y,b.x-a.x)*180/Math.PI,len=Math.hypot(b.x-a.x,b.y-a.y);return <g data-testid="pose-direction-preview"><circle cx={a.x} cy={a.y} r="6" fill={C.reference}/><g transform={`translate(${a.x} ${a.y}) rotate(${angle})`}><path d={`M0 0H${len}M${len-10} -6L${len} 0 ${len-10} 6`} fill="none" stroke={C.reference} strokeWidth="3"/></g><text x={a.x+10} y={a.y-12} fill={C.reference} fontSize="14">{angle.toFixed(1)}°</text></g>})()}
    {mode!=='physical'&&<g data-testid="virtual-vehicles">{snapshot.obstacles?.map(a=>vehicle(a,C.virtual,carName(a.id||'')+(mode==='synchronized'?'（虚拟）':'')))}{vehicle(snapshot.virtual,C.virtual,mode==='synchronized'?'Rcar1（虚拟）':'Rcar1')}</g>}
@@ -183,6 +199,6 @@ export function MapView({map,snapshot,traces,actors=[],onPick,pick=null,compact=
   <div className="map-tools"><button aria-label="地图放大" onClick={()=>zoom(1.3)}><Plus size={17}/></button><button aria-label="地图缩小" onClick={()=>zoom(1/1.3)}><Minus size={17}/></button><span/><button aria-label="地图适应全图" onClick={fit}><LocateFixed size={17}/></button><button aria-label="显示可行驶区域" title="可行驶区域 / OpenDRIVE / 障碍区域" aria-pressed={showPlanning} className={showPlanning?"active":""} onClick={()=>{const next=!planningLayer;setPlanningLayer(next);localStorage.setItem("carladt-planning-layer",next?"1":"0")}}><MapIcon size={17}/></button><button aria-label="切换轨迹图层" aria-pressed={layers} className={layers?'active':''} onClick={()=>setLayers(!layers)}><Layers size={17}/></button><button aria-label={full?'退出地图全屏':'地图全屏'} onClick={()=>{if(full){setFull(false);if(document.fullscreenElement)document.exitFullscreen().catch(()=>{})}else{setFull(true);root.current?.requestFullscreen().catch(()=>{})}}}>{full?<Minimize size={17}/>:<Expand size={17}/>}</button></div>
   <div className="map-scale"><span>{scaleMeters.toFixed(coords?2:0)} m</span><i style={{width:scaleMeters*xScale*view.scale}}/></div>
   <div className="map-bottom"><div className="map-legend">{mode!=='physical'&&<span><i style={{background:C.virtual}}/>CARLA 虚拟车</span>}{mode!=='virtual'&&<span><i style={{background:C.physical}}/>ROS 物理车</span>}<span><i className="line" style={{background:`repeating-linear-gradient(90deg,${C.physical} 0 4px,transparent 4px 7px)`}}/>物理车轨迹</span><span><i className="line" style={{background:C.virtual}}/>虚拟车轨迹</span><span><i className="line" style={{background:C.reference}}/>参考轨迹</span></div><span className="map-coordinates">X {toMx(mouse.x).toFixed(2)} · Y {toMy(mouse.y).toFixed(2)}</span></div>
-  <div className="map-hint">{pick?<><MapPin size={14}/>按下设定{pick==='goal'?'终点':'起点'}，拖动箭头设定航向，松开确认</>:<><Move size={14}/>拖动平移 · 滚轮缩放</>}</div>
+  <div className="map-hint">{pick?<><MapPin size={14}/>{pick==='goal'?(selectedTargetId?'修改目标点':'新增目标点'):'修改起点'}</>:<><Move size={14}/>拖动平移 · 滚轮缩放</>}</div>
  </div>
 }

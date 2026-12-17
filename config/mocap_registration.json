@@ -1,0 +1,13 @@
+{
+  "map_origin_x": -48.791144,
+  "map_origin_y": 13.692788,
+  "vehicle_center_forward_m": {
+    "Rcar1": 0.049,
+    "Rcar2": 0.049,
+    "Rcar3": 0.051
+  },
+  "vehicle_contact_trim_m": {
+    "Rcar1": -0.0097,
+    "Rcar3": -0.0097
+  }
+}

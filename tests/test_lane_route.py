@@ -2,7 +2,7 @@ import math
 from types import SimpleNamespace as NS
 
 import pytest
-from backend.lane_route import _anchor_candidates, _axle_backbone, _center_pose, _connector, _rear_pose, _validate, resolve_goal
+from backend.lane_route import _anchor_candidates, _axle_backbone, _center_pose, _connector, _min_quintic_span, _rear_pose, _validate, overtake_window, resolve_goal
 
 
 def test_feasible_goal_is_preserved_exactly():
@@ -107,6 +107,123 @@ for start, goal in fixtures:
             dy=row[1]-lane.transform.location.y
             assert abs(-dx*math.sin(delta)+dy*math.cos(delta))<.12
     print('validated',start,actual,len(center),flush=True)
+'''
+    result = subprocess.run([str(native), '-u', '-c', script, str(xodr)], capture_output=True, text=True, timeout=65)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_min_quintic_span_respects_curvature_limit():
+    span = _min_quintic_span(4.22, 0.15484)
+    assert 11.5 <= span <= 12.2
+    tighter = _min_quintic_span(4.22, 0.30)
+    assert tighter < span
+
+
+def test_overtake_window_adapts_return_start_to_obstacle_speed():
+    w0 = overtake_window(-34.66, -4.13, 1.13, 12.0, obs_speed=0.0, cruise_speed=1.55, pass_speed=2.325)
+    w1 = overtake_window(-34.66, -4.13, 1.13, 12.0, obs_speed=0.40, cruise_speed=1.55, pass_speed=2.325)
+    w2 = overtake_window(-34.66, -4.13, 1.13, 12.0, obs_speed=0.80, cruise_speed=1.55, pass_speed=2.325)
+    assert w0 is not None and w1 is not None and w2 is not None
+    # Higher obstacle speed requires later pull-out completion and later return start with longer passing hold.
+    assert w0[2] < w1[2] < w2[2]
+    assert (w0[2] - w0[1]) < (w1[2] - w1[1]) < (w2[2] - w2[1])
+    # Static overtake starts much closer to the obstacle than legacy -17.6m.
+    assert w0[0] > -12.5
+    # Unovertakeable fast obstacle returns None.
+    assert overtake_window(-34.66, -4.13, 1.13, 12.0, obs_speed=2.25, cruise_speed=1.55, pass_speed=2.325) is None
+
+
+def test_dynamic_path_clear_detects_slow_ego_return_collision():
+    from backend.lane_route import dynamic_path_clear
+    from backend.planning_map import body_polygon
+    # Ego starts in opposing lane (y=-4.2) at x=0 and cuts back to y=0 between x=4..12.
+    centers = []
+    for i in range(60):
+        x = i * 0.3
+        if x <= 4.0:
+            y, yaw = -4.2, 0.0
+        elif x <= 12.0:
+            t = (x - 4.0) / 8.0
+            y = -4.2 * (1.0 - t)
+            yaw = 28.0
+        else:
+            y, yaw = 0.0, 0.0
+        centers.append((x, y, yaw, 0.0, None))
+    obs_poly = body_polygon(-2.0, 0.0, 0.0, 3.1, 4.3).buffer(0.60)
+    # At fast ego speed (3.2 m/s map) vs 0.8 m/s obs, return clears safely; at slow ego speed (1.5 m/s), it collides.
+    assert dynamic_path_clear(centers, obs_poly, 0.8, 1+0j, 3.1, 4.3, speed_mps=3.2) is True
+    assert dynamic_path_clear(centers, obs_poly, 0.9, 1+0j, 3.1, 4.3, speed_mps=1.1) is False
+
+
+def test_smooth_centerline_turns_follows_straights_and_cuts_corner_inward():
+    import subprocess
+    from pathlib import Path
+
+    native = Path('/home/d223/carlaDT-service/.native/bin/python')
+    xodr = Path('/home/d223/carla/Unreal/CarlaUE4/Content/HAUT_Map/Maps/HAUT_Map/OpenDrive/HAUT_Map.xodr')
+    if not native.exists() or not xodr.exists():
+        pytest.skip('Requires native HAUT map reader')
+    script = '''
+import carla, math, sys
+from pathlib import Path
+from backend.lane_route import resolve_lane_waypoint, smooth_centerline_turns, _angle
+from backend.maneuver_route import Roadmap
+from backend.planning_map import load_region
+from backend.traffic_rules import LaneRules, load_rules
+
+root = Path('/home/d223/carlaDT-service')
+m = carla.Map('HAUT_Map', Path(sys.argv[1]).read_text())
+surface, rev = load_region(root / 'runtime', m)
+tr = load_rules(root)
+def locate(x, y):
+    return m.get_waypoint(carla.Location(x=x, y=y), project_to_road=False)
+
+wb, w, l, off = 3.00263, 3.1217, 4.3067, 1.62994
+# Verify overlap-aware LaneRules accepts road 203 northbound over crossing road 188 at (34.93, 7.63),
+# while still rejecting genuine wrong-way motion on single-direction roads.
+probe_swp = m.get_waypoint(carla.Location(x=34.73, y=2.0))
+probe_rules = LaneRules(m, probe_swp, tr, (38.11, -8.90, 157.2), (52.31, 10.48, -7.8))
+assert probe_rules.allows_heading(34.93, 7.63, 70.0) is True
+assert probe_rules.allows_heading(34.73, 2.0, -90.0) is False
+assert probe_rules.allows_heading(0.0, 11.81, 180.0) is False
+
+for steer, start, goal, max_cost, max_dx in [
+    (32.11, (34.8, -5.0, 90.0), (52.31, 10.48, -7.8), 6.5, 0.05),
+    (32.11, (36.3, -7.9, 141.0), (52.31, 10.48, -7.8), 6.5, 0.05),
+    (32.11, (42.0, -8.9, 180.0), (52.31, 10.48, -7.8), 6.5, 0.05),
+    (24.93, (36.3, -7.9, 141.0), (52.31, 10.48, -7.8), 6.5, 0.05),
+    (24.93, (38.1088, -8.9012, 157.13), (52.31, 10.48, -7.8), 6.5, 0.15),
+    (24.93, (36.73, -8.45, 147.7), (52.25, 10.46, -25.0), 6.5, 0.15),
+    (24.93, (38.11, -8.90, 157.2), (46.00, 11.81, 0.0), 6.5, 0.15),
+    (24.93, (38.11, -8.90, 157.2), (50.20, 11.35, -18.0), 6.5, 0.15),
+    (24.93, (38.11, -8.90, 157.2), (54.80, 7.50, -55.0), 6.5, 0.15),
+    (24.93, (38.11, -8.90, 157.2), (56.00, -2.00, -90.0), 6.5, 0.15),
+    (24.93, (38.13, -8.28, 160.1), (52.31, 10.48, -7.8), 9.5, 0.75),
+    (24.93, (42.00, -8.90, 180.0), (52.31, 10.48, -7.8), 9.5, 0.75),
+]:
+    raw_swp = m.get_waypoint(carla.Location(x=start[0], y=start[1]))
+    swp = resolve_lane_waypoint(m, start, raw_swp)
+    rules = LaneRules(m, swp, tr, start, goal)
+    rm = Roadmap(m, locate, swp, wb, steer, w, l, off, planning_surface=surface, region_revision=rev, traffic_rules=rules)
+    s_res, g_res = rm.resolve_pose(start), rm.resolve_pose(goal, align_heading=True)
+    rules.start, rules.goal = s_res, g_res
+    bf = lambda x, y, yaw: rm.exact(x, y, yaw) and rules.allows_heading(x, y, yaw)
+    swp_res = resolve_lane_waypoint(m, s_res, m.get_waypoint(carla.Location(x=s_res[0], y=s_res[1])))
+    res = smooth_centerline_turns(m, locate, swp_res, s_res, g_res, wb, steer, w, l, off, bf, rules)
+    assert res is not None, f'failed for {steer} {start}'
+    centers, rear = res
+    audit = rules.validate(centers)
+    assert audit['wrong_way_distance'] <= 0.05
+    assert audit['lane_changes'] == 0
+    assert audit['centerline_cost'] < max_cost
+    # Verify straight vertical road 203 interior stays strictly on lane centerline (x ~ 34.73)
+    straight_pts = [c for c in centers if 2.0 <= c[1] <= 4.5 and abs(c[0] - 34.73) < 1.5]
+    assert len(straight_pts) > 10
+    assert max(abs(c[0] - 34.73) for c in straight_pts) < max_dx
+    # Verify smooth curvature with no angular spikes
+    max_da = max(abs(_angle(centers[i + 1][2] - centers[i][2])) for i in range(len(centers) - 1))
+    assert max_da < 1.2
+    print('OK', steer, start, len(centers), round(audit['centerline_cost'], 2), round(max_da, 2), flush=True)
 '''
     result = subprocess.run([str(native), '-u', '-c', script, str(xodr)], capture_output=True, text=True, timeout=65)
     assert result.returncode == 0, result.stdout + result.stderr

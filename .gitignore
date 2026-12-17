@@ -28,3 +28,7 @@ native-fixes/*.psym
 native-fixes/test_close_old
 native-fixes/test_close_fixed
 native-fixes/installed-manifest.txt
+
+.native/
+scripts/enrolled_vehicles.json
+vehicle_agent/camera/rdk-x5-python310.tar.gz

@@ -5,7 +5,7 @@
 ## 功能
 
 - 实时 CARLA 场景编排、车道地图、起终点位姿、路线规划与运行控制。
-- 三车虚实同步：Rcar1 对应 `ego`，Rcar2/Rcar3 对应 `obstacle-1`/`obstacle-2`；各车独立预检、启停和故障保护。
+- 多车虚实同步：Rcar1 对应 `ego`，Rcar2/Rcar3 对应 `obstacle-1`/`obstacle-2`，Rcar4 通过车辆注册接入；各车独立预检、启停和故障保护。
 - ROS 车队状态、动捕位置、键盘驾驶、摄像头画面和车端控制器配置。
 - 自动保存逐车运行遥测，提供轨迹、速度、控制量、跟踪误差图及 CSV、SVG、PDF、PNG 导出。
 - 地图、场景、记录、录像和日志保存在 `runtime/`，不纳入代码版本。
@@ -47,3 +47,8 @@ npm run build
 - `scripts/`：地图和媒体辅助工具。
 - `native-fixes/`：CARLA 原生 RPC 安全关闭修复及验证工具。
 - `runtime/`：运行时数据目录；由部署实例管理，不纳入 Git。
+
+## 沙盘部署补充
+
+- 车辆注册表 `scripts/enrolled_vehicles.json` 由现场配置生成。自动恢复使用服务器用户的 `~/.ssh/fleet_recover17` 和 `~/.ssh/fleet_hosts17`，车端需配置受限恢复命令。密钥和注册表不入库。
+- 新车 WebRTC 部署依赖 `vehicle_agent/camera/rdk-x5-python310.tar.gz`（RDK X5、AArch64、Python 3.10）。从沙盘服务器同路径复制到新部署，SHA-256 为 `eae19a2280e065984e2fdd03cb2d76d75b9ca9139e27788fed6a64e744ecbcfc`。该第三方运行包不入库。

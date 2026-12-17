@@ -82,10 +82,11 @@ def trajectory_axes(figure, car_rows):
     axis = figure.add_subplot(111)
     figure.subplots_adjust(left=.14, right=.99, bottom=.12, top=.99)
     drawn = set()
-    for car, rows in car_rows.items():
-        if car not in CAR_STYLES:
-            continue
-        style, marker = CAR_STYLES[car]
+    extra_styles = [('-.', 'D'), ('-', 'v'), ('--', 'P'), (':', 'X'), ('-.', 'h')]
+    styles = {}
+    for index, (car, rows) in enumerate(car_rows.items()):
+        style, marker = CAR_STYLES.get(car, extra_styles[index % len(extra_styles)])
+        styles[car] = style, marker
         for prefix, color in COLORS.items():
             xs, ys, previous = [], [], None
             for row in rows:
@@ -109,8 +110,9 @@ def trajectory_axes(figure, car_rows):
     handles = [Line2D([0], [0], color=color, lw=1.4, label=prefix.title()) for prefix, color in COLORS.items()]
     sources=axis.legend(handles=handles,loc='upper right',ncol=3,frameon=False,fontsize=8.,handlelength=1.25,handletextpad=.3,columnspacing=.6,borderaxespad=.3)
     axis.add_artist(sources)
-    handles = [Line2D([0], [0], color='#333333', lw=1.1, linestyle=style, marker=marker, markersize=2.5, markerfacecolor='white', label=car) for car, (style, marker) in CAR_STYLES.items()]
-    axis.legend(handles=handles,loc='lower right',ncol=3,frameon=False,fontsize=8.,handlelength=1.25,handletextpad=.3,columnspacing=.6,borderaxespad=.3)
+    if styles:
+        handles = [Line2D([0], [0], color='#333333', lw=1.1, linestyle=style, marker=marker, markersize=2.5, markerfacecolor='white', label=car) for car, (style, marker) in styles.items()]
+        axis.legend(handles=handles,loc='lower right',ncol=min(len(styles), 4),frameon=False,fontsize=8.,handlelength=1.25,handletextpad=.3,columnspacing=.6,borderaxespad=.3)
     style_axis(axis, trajectory=True)
     axis.margins(x=.025,y=.12)
     axis.set_xlabel(r'$X\;(\mathrm{m})$', fontsize=9.,labelpad=1.)

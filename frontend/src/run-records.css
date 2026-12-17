@@ -27,3 +27,5 @@
 @media(min-width:1750px){.record-figure-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:1350px){.record-scope-note{display:none}.record-plot-controls .record-color-key{margin-left:auto}.record-figure-card>header{padding:0 7px}.record-figure-card h3{font-size:13px}.record-figure-card header a{font-size:11px;padding:0 4px}.figure-format-note{font-size:12px}}
 .records-heading-actions{justify-content:flex-end;flex-wrap:wrap}.records-stop-button{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:7px 12px;border:1px solid #74474e;border-radius:7px;background:#35242c;color:#f7b5bd;font:inherit;white-space:nowrap}.records-stop-button:not(:disabled):hover{border-color:#b26d77;background:#482c36}.records-stop-button:disabled{opacity:.47}
+
+.record-downloads{flex-wrap:wrap;justify-content:flex-end}.record-downloads:has(a[download$=".mp4"]) .figure-format-note{display:none}

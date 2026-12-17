@@ -52,21 +52,48 @@ def test_sync_start_accepts_three_independent_targets_without_real_commands(tmp_
     fleet = dict(online=True, vehicles=[dict(id='Rcar'+str(i+1), online=True, pose_valid=True, pose_timestamp=time.time(), x=i*10., y=0., yaw=0.) for i in range(3)])
     session.fleet.snapshot = Mock(return_value=fleet)
     session.bridge.snapshot = dict(status='ready', virtual=None, obstacles=[])
-    session.bridge.call = Mock(return_value=dict(status='running'))
+    session.bridge.call = Mock(side_effect=lambda action, **kwargs: dict(status='running', resumed=action == 'sync_hold'))
     for car, tracker in session.trackers.items():
-        tracker.preflight = Mock(return_value=dict(max_speed=1., max_reference_speed=1.))
-        tracker.activate = Mock()
+        tracker.preflight = Mock(return_value=dict(max_speed=1., max_reference_speed=1., wheelbase=.194, max_steer_deg=20., forward_curvature_gain=1.315))
+        def arm(*args, tracker=tracker):
+            assert not session.run_records.active
+            tracker.enabled = True
+        def confirm(*args):
+            assert not session.run_records.active
+            return True
+        tracker.activate = Mock(side_effect=arm)
+        tracker.confirm_start = Mock(side_effect=confirm)
         tracker.stop = Mock()
-    response = TestClient(session_app).post('/api/command', json=dict(action='start', record_data=False))
+    response = TestClient(session_app).post('/api/command', json=dict(action='start', record_data=True))
     assert response.status_code == 200, response.text
-    assert session.bridge.call.call_args.args == ('start',)
-    for tracker in session.trackers.values():
+    start, *subsequent_calls = session.bridge.call.call_args_list
+    assert start.args == ('start',)
+    assert bool(start.kwargs['config'].get('sync_start_held')) == (speed > 0.)
+    if speed > 0.:
+        resume, = subsequent_calls
+        assert resume.args == ('sync_hold',) and resume.kwargs['hold'] is False
+    else:
+        assert not subsequent_calls
+        assert {spec['id'] for spec in start.kwargs['actors']} == {'ego', 'obstacle-1', 'obstacle-2'}
+    assert session.run_records.active
+    from backend.navigation_limits import physical_curvature_in_map
+    from backend.coords import X_SCALE
+    expected = physical_curvature_in_map(.194, 20., X_SCALE) * 1.315
+    if speed > 0.:
+        assert start.kwargs['config']['sync_curvature_limits']['obstacle-1'] == pytest.approx(expected)
+    else:
+        assert not start.kwargs['config'].get('sync_curvature_limits')
+    assert 'sync_curvature_limits' not in session.config.model_dump()
+    for car in ('Rcar1','Rcar2','Rcar3'):
+        tracker = session.trackers[car]
         if speed == 0.:
+            tracker.preflight.assert_not_called()
             tracker.activate.assert_not_called()
             tracker.stop.assert_called_once_with('target_speed_zero')
         else:
             tracker.activate.assert_called_once()
             tracker.stop.assert_not_called()
+    session.run_records.stop()
 
 
 def test_zero_speed_virtual_cars_apply_brakes_without_running_trackers(monkeypatch):
@@ -82,7 +109,7 @@ def test_zero_speed_virtual_cars_apply_brakes_without_running_trackers(monkeypat
     worker.arrival_latched = set()
     controls = []
     worker.actors = {key:NS(is_alive=True, get_location=lambda:NS(x=0., y=0.), get_transform=lambda:NS(rotation=NS(yaw=0.)), apply_control=controls.append) for key in ('ego','obstacle-1','obstacle-2')}
-    worker.specs = {key:dict(speed_kmh=0., goal_x=10., goal_y=0., goal_yaw=0., behavior='route') for key in worker.actors}
+    worker.specs = {key:dict(role='ego' if key == 'ego' else 'obstacle', speed_kmh=0., behavior='route') for key in worker.actors}
     worker.agents = {key:Mock() for key in worker.actors}
     worker.navigation_step()
     assert controls and all(control.brake == 1. for control in controls)
